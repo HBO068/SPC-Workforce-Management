@@ -2130,6 +2130,8 @@ function _renderShiftAssignment(){
 }
 
 // ── Terminal Assignment sub-tab — planner cards ──
+let _taPool='';
+function _taSetPool(v){ _taPool=v; _renderTerminalAssignment(); }
 function _renderTerminalAssignment(){
   const body = document.getElementById('da-tab-body');
   if(!body) return;
@@ -2140,7 +2142,7 @@ function _renderTerminalAssignment(){
 
   // Group planners by shift for display
   const SHIFT_ORDER = ['A','B','C','D',''];
-  const planners = PLANNERS.filter(p=>p.position==='Operations Planner'&&(p.status||'active')==='active');
+  const planners = PLANNERS.filter(p=>p.position==='Operations Planner'&&(p.status||'active')==='active'&&(!_taPool||getAssignments(p.uid).some(a=>a.poolId===_taPool&&a.role==='main'&&a.era!=='sup')));
   const sups = PLANNERS.filter(p=>p.position==='Planning Supervisor'&&(p.status||'active')==='active').sort((a,b)=>((a.firstName||'')+(a.lastName||'')).localeCompare((b.firstName||'')+(b.lastName||'')));
 
   // Build card per planner
@@ -2219,7 +2221,7 @@ function _renderTerminalAssignment(){
     </div>`;
   }
   let html = '';
-  const _mgrs = PLANNERS.filter(p=>(p.status||'active')==='active' && p.position==='Planning Manager');
+  const _mgrs = _taPool ? [] : PLANNERS.filter(p=>(p.status||'active')==='active' && p.position==='Planning Manager');
   if(_mgrs.length){
     html += `<div style="margin-bottom:22px">
       <div style="font-size:11px;font-weight:800;color:#7C2D12;text-transform:uppercase;letter-spacing:.08em;margin-bottom:10px;display:flex;align-items:center;gap:8px">
@@ -2238,7 +2240,7 @@ function _renderTerminalAssignment(){
         </div>`;}).join('')}</div>
     </div>`;
   }
-  if(sups.length){
+  if(sups.length && !_taPool){
     html += `<div style="margin-bottom:22px">
       <div style="font-size:11px;font-weight:800;color:#3730A3;text-transform:uppercase;letter-spacing:.08em;margin-bottom:10px;display:flex;align-items:center;gap:8px">
         <span style="display:inline-block;padding:2px 10px;background:#E0E7FF;border-radius:8px">Supervisors</span>
@@ -2267,7 +2269,13 @@ function _renderTerminalAssignment(){
   });
 
   const yr = new Date().getFullYear();
-  body.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:12px">
+  body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+      <div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text3)">
+        <span style="font-weight:700">Pool</span>
+        <select onchange="_taSetPool(this.value)" style="min-width:170px"><option value="">All pools</option>${POOLS.map(pl=>`<option value="${pl.id}"${pl.id===_taPool?' selected':''}>${pl.name}</option>`).join('')}</select>
+        ${_taPool?`<span style="font-weight:700;color:var(--accent)">${planners.length} planner${planners.length===1?'':'s'} with this MAIN pool</span>`:''}
+      </div>
+      ${_taPool?`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:1;justify-content:center"><span style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--text3)">Distribution by shift</span>${SHIFT_ORDER.map(sh=>{const n=planners.filter(p=>(getEmployeeShift(p)||'')===sh).length;return `<span style="background:${sh?'rgba(0,197,176,.14)':'rgba(220,38,38,.08)'};color:${sh?'var(--accent)':'#C8303A'};border-radius:12px;padding:3px 12px;font-size:11px;font-weight:800;${n?'':'opacity:.4'}">${sh?'Shift '+sh:'No shift'} · ${n}</span>`;}).join('')}</div>`:''}
       <button class="btn sm" onclick="openFormerList()">📜 Assignment history · former planners</button>
     </div>
     ${html||'<div style="text-align:center;padding:40px;color:var(--text3)">No active planners found</div>'}
@@ -2306,7 +2314,7 @@ function computePoolRetention(year){
   return POOLS.map(pool=>{
     let members=0, left=0, promoted=0;
     PLANNERS.forEach(p=>{
-      if(!p.uid || !getAssignments(p.uid).some(a=>a.poolId===pool.id)) return;
+      if(!p.uid || !getAssignments(p.uid).some(a=>a.poolId===pool.id && a.role==='main' && a.era!=='sup')) return;   // MAIN pool only
       const hy = _personHireYear(p); if(hy && hy>year) return;
       const lv = _personLeave(p); if(lv && lv.year<year) return;
       const promos = _personPromos(p);
@@ -2461,7 +2469,7 @@ function _poolRetentionYears(){
   const cur = new Date().getFullYear();
   let min = cur;
   PLANNERS.forEach(p=>{
-    if(!p.uid || !getAssignments(p.uid).length) return;
+    if(!p.uid || !getAssignments(p.uid).some(a=>a.role==='main')) return;
     const hy = _personHireYear(p); if(hy && hy<min) min = hy;
     const lv = _personLeave(p); if(lv && lv.year<min) min = lv.year;
   });
