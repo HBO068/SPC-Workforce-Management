@@ -2342,7 +2342,7 @@ function computePoolRetentionAll(){
     PLANNERS.forEach(p=>{
       if(!p.uid) return;
       if(p.position==='Planning Supervisor' && (p.status||'active')==='active' && !_wasOpsPlanner(p)) return;
-      const asn=getAssignments(p.uid).filter(a=>a.era!=='sup');
+      const asn=getAssignments(p.uid).filter(a=>a.era!=='sup' && a.role==='main');   // MAIN pool only — support assignments are not counted
       if(!asn.some(filterFn)) return;
       assigned++;
       const o=_personOutcome(p);
@@ -2403,8 +2403,8 @@ function _retTips(r){
   const N=r.names||{};
   const retained=(N.assigned||[]).filter(x=>!/\((resigned|terminated)\)$/.test(x));
   const T={
-    ret:`RETENTION\nShare of planners ever assigned ${scope} who did not resign.\nFormula: 1 − resigned ÷ assigned\n= 1 − ${r.resigned} ÷ ${r.assigned} = ${r.retention}%\nPromotions and dismissals do not lower it.\nGreen ≥ 85% · amber ≥ 70% · red below.`+list(N.resigned,'Resigned (counted against retention)'),
-    asg:`ASSIGNED\nEveryone ever assigned ${scope}, current and former planners, counted once.\nThis is the denominator of every percentage.`+list(N.assigned,'People counted'),
+    ret:`RETENTION\nShare of planners with a MAIN assignment ${scope} who did not resign.\nFormula: 1 − resigned ÷ assigned\n= 1 − ${r.resigned} ÷ ${r.assigned} = ${r.retention}%\nPromotions and dismissals do not lower it.\nGreen ≥ 85% · amber ≥ 70% · red below.`+list(N.resigned,'Resigned (counted against retention)'),
+    asg:`ASSIGNED\nEveryone ever assigned ${scope} as MAIN pool (support assignments are not counted), current and former planners, counted once.\nThis is the denominator of every percentage.`+list(N.assigned,'People counted'),
     att:`ATTRITION %\nPlanners who resigned.\nFormula: resigned ÷ assigned\n${rate(r.resigned)}`+list(N.resigned,'Resigned'),
     gro:`GROWTH %\nPlanners promoted out of Operations Planner, including to supervisor.\nFormula: promoted ÷ assigned\n${rate(r.promoted)}`+list(N.promoted,'Promoted'),
     dis:`DISMISSAL %\nPlanners terminated, mostly people not confirmed after the trial period.\nFormula: terminated ÷ assigned\n${rate(r.terminated)}`+list(N.terminated,'Terminated')
