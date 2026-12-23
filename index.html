@@ -5552,7 +5552,8 @@ async function removeTerminal(t){
 // FTE REQUIRED ANALYSIS
 // ══════════════════════════════════════
 // Formula (from Excel FTE sheet row 7):
-//   Necessary Planners = ((WeeklyMovesScope × CF) / PlannerCapabilityPerDay) × (1 + WeeklyCallsScope/365)
+//   Necessary Planners = ((WeeklyMovesScope × CF) / StandardDailyCapability) × (1 + WeeklyCallsScope/365)
+//   StandardDailyCapability = average pool Delivery Capacity per day = average of sum(SLA/4 × 3 × PlannerCapability) per pool
 // Where WeeklyMovesScope and WeeklyCallsScope are DIRECT inputs (not computed from total × %)
 // PlannerCapabilityPerDay = T24 = 1000 (global param)
 //
@@ -5746,7 +5747,7 @@ function updateReqField(terminal, year, field, value){
     const num=parseFloat(value);
     entry[field]=isNaN(num)?0:num;
   }
-  _recalcRow(terminal,year);
+  if(field==='plannersAgreed') (FTE_DATA.terminals||[]).forEach(t=>_recalcRow(t,year)); else _recalcRow(terminal,year);
   queueReqSave().catch(()=>{});
 }
 
@@ -5761,6 +5762,16 @@ function updateReqCF(terminal, year, element, value){
 // Fixed pool priority (built in, not editable, not displayed)
 const _REQ_PRIORITY=[['ITVAD','SEGOT','HRRJK','DKAAR'],['NGAPP','NGONN','LWRML'],['JOAQJ','BHBAH']];
 function _reqNum(v){return (v!==undefined&&v!==null&&v!==''&&!isNaN(parseFloat(v)))?parseFloat(v):null;}
+// Planning capability model (Excel): each terminal delivers (SLA / 4 crews) x 3 shifts x Planner Capability per day.
+// Terminals of the same pool are added together (shared planners). The average of the pools that have an SLA is the Standard Daily Capability.
+function _reqGroupKey(t){const T=String(t).trim().toUpperCase();const p=(POOLS||[]).find(p=>(p.terminals||[]).some(x=>String(x).trim().toUpperCase()===T));return p?'P:'+p.id:'T:'+T;}
+function _reqDeliveryDay(t,year){
+  const e=((FTE_REQ_DATA.terminals||{})[t]||{})[String(year)]||{};
+  const sla=_reqNum(e.plannersAgreed); const PC=FTE_REQ_DATA.plannerCapability||1000;
+  return sla!==null?sla/4*3*PC:0;
+}
+function _reqGroups(year){const m={};(FTE_DATA.terminals||[]).forEach(t=>{const k=_reqGroupKey(t);m[k]=(m[k]||0)+_reqDeliveryDay(t,year);});return m;}
+function _reqStdCap(year){const v=Object.values(_reqGroups(year)).filter(x=>x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;}
 function _reqNecessaryOnly(terminal,year){
   const e=((FTE_REQ_DATA.terminals||{})[terminal]||{})[String(year)]||{};
   const PC=FTE_REQ_DATA.plannerCapability||1000;
@@ -5770,7 +5781,8 @@ function _reqNecessaryOnly(terminal,year){
   const mp=e.movesScopePct!==undefined?e.movesScopePct:lp(e.weeklyMoves,e.weeklyMovesScope);
   const cs=(e.weeklyCalls!==undefined&&cp!==null)?e.weeklyCalls*cp/100:(e.weeklyCallsScope!==undefined?e.weeklyCallsScope:null);
   const ms=(e.weeklyMoves!==undefined&&mp!==null)?e.weeklyMoves*mp/100:(e.weeklyMovesScope!==undefined?e.weeklyMovesScope:null);
-  if(ms!==null&&ms>0&&cf>0) return ((ms*cf)/PC)*(cs!==null?(1+cs/365):1);
+  const std=_reqStdCap(year);
+  if(ms!==null&&ms>0&&cf>0&&std) return ((ms*cf)/std)*(cs!==null?(1+cs/365):1);
   if(ms!==null&&ms===0) return 0;
   return null;
 }
@@ -5821,11 +5833,14 @@ function _reqCalc(terminal, year){
   const weeklyCallsScope = (entry.weeklyCalls!==undefined && weeklyCallsPct!==null) ? entry.weeklyCalls*weeklyCallsPct/100 : (entry.weeklyCallsScope!==undefined?entry.weeklyCallsScope:null);
   const weeklyMovesScope = (entry.weeklyMoves!==undefined && weeklyMovesPct!==null) ? entry.weeklyMoves*weeklyMovesPct/100 : (entry.weeklyMovesScope!==undefined?entry.weeklyMovesScope:null);
 
-  // Excel formula: = ((WeeklyMovesScope × CF) / PC) × (1 + WeeklyCallsScope/365)
+  // Necessary Planners = ((Moves in Scope x CF) / Standard Daily Capability) x (1 + Calls in Scope / 365)
+  const stdCap = _reqStdCap(year);
+  const callsFactor = weeklyCallsScope !== null ? (1 + weeklyCallsScope/365) : 1;
+  const weightedMoves = (weeklyMovesScope !== null && totalCF > 0) ? weeklyMovesScope * totalCF : null;
+  const poolCap = (_reqGroups(year))[_reqGroupKey(terminal)]||0;
   let necessaryPlanners = null;
-  if(weeklyMovesScope !== null && weeklyMovesScope > 0 && totalCF > 0){
-    const callsAdj = weeklyCallsScope !== null ? (1 + weeklyCallsScope/365) : 1;
-    necessaryPlanners = ((weeklyMovesScope * totalCF) / PC) * callsAdj;
+  if(weeklyMovesScope !== null && weeklyMovesScope > 0 && totalCF > 0 && stdCap){
+    necessaryPlanners = (weightedMoves / stdCap) * callsFactor;
   } else if(weeklyMovesScope !== null && weeklyMovesScope === 0){
     necessaryPlanners = 0;
   }
@@ -5848,7 +5863,7 @@ function _reqCalc(terminal, year){
   const plannersPerShift = agreedAvg !== null ? agreedAvg / 4 : null;
   const deliveryPerDay   = plannersPerShift !== null ? plannersPerShift * 3 * PC : null;
 
-  return { hiredInfo, weeklyWorkload, plannersPerShiftReq, requiredFTE, hiredList:_hiredList, agreedAvg, totalCF, weeklyCallsScope, weeklyMovesScope, weeklyCallsPct, weeklyMovesPct,
+  return { stdCap, callsFactor, weightedMoves, poolCap, hiredInfo, weeklyWorkload, plannersPerShiftReq, requiredFTE, hiredList:_hiredList, agreedAvg, totalCF, weeklyCallsScope, weeklyMovesScope, weeklyCallsPct, weeklyMovesPct,
            necessaryPlanners, gapSLAvsNecessary, currentlyHired, gapNecessaryvsHired,
            plannersPerShift, deliveryPerDay, PC };
 }
@@ -5867,6 +5882,17 @@ function _reqDefsHTML(y){
   const cf=_cfKeys().map(_cfLabel).join(', ');
   return `<div style="margin-top:14px;padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:10px;color:var(--text2);line-height:1.65">
     <strong style="font-size:11px">📐 Formula Definitions — Required FTE Model</strong> &nbsp;·&nbsp; Year: <strong>${y}</strong> &nbsp;·&nbsp; Planner Capability: <strong>${PC} moves per shift</strong>
+    <div style="margin-top:6px"><strong>Necessary Planners — how it is calculated</strong></div>
+    <div style="margin:2px 0 4px">In plain words: a standard pool of planners delivers about <b>${_reqStdCap(y)!==null?Math.round(_reqStdCap(y)).toLocaleString():'—'} moves a day</b>. A terminal needs a share of that pool in proportion to its weekly moves, made heavier by its complexity and its vessel calls.</div>
+    <ol style="margin:2px 0 6px 16px;padding:0">
+      <li><b>Delivery Capacity per day</b> of a terminal = (Planners Agreed (SLA) ÷ 4 crews) × 3 shifts × Planner Capability (${PC} moves per shift).</li>
+      <li><b>Pool Capacity per day</b> = the Delivery Capacity per day of all the terminals of the same pool added together, because they share the same planners. A terminal that is not in a pool counts as its own pool.</li>
+      <li><b>Standard Daily Capability</b> = the average Pool Capacity per day, taken over the pools that have an SLA (pools without an SLA are ignored).</li>
+      <li><b>Weighted Moves per week</b> = Weekly Moves in Scope × Complexity Factor.</li>
+      <li><b>Calls Factor</b> = 1 + (Weekly Calls in Scope ÷ 365).</li>
+      <li><b>Necessary Planners</b> = (Weighted Moves ÷ Standard Daily Capability) × Calls Factor.</li>
+    </ol>
+    <div style="margin-bottom:6px"><i>Note: Standard Daily Capability depends on the SLAs entered, so changing SLAs changes the Necessary Planners of every terminal.</i></div>
     <div style="margin-top:6px"><strong>Per terminal</strong></div>
     <ul style="margin:2px 0 6px 16px;padding:0">
       <li><b>Weekly Calls (Total)</b> — the average number of vessel calls per week at the terminal, entered manually.</li>
@@ -5894,6 +5920,14 @@ function _reqDefsHTML(y){
     <div><strong>Minimum rule:</strong> every terminal needs at least 1 planner on each shift, so Planners per Shift (Required) is never below 1. If an input is missing, or the Complexity Factor total is 0, the cell shows “Input missing”.</div>
   </div>`;
 }
+function _hiredView(c,term){
+  const _hn=c.hiredList.map(p=>((p.firstName||'')+' '+(p.lastName||'')).trim()).sort();
+  const _hi=c.hiredInfo;
+  const v=_hi?(Number.isInteger(_hi.take)?_hi.take:_hi.take.toFixed(1)):_hn.length;
+  const raw=_hi?('POOL '+_hi.pool.name+' — '+_hn.length+' active planners (MAIN pool), shared between the pool terminals (never above the SLA):\n'+(_hn.join(', ')||'none')+'\nAllocated to '+term+': '+v)
+               :('PLANNERS COUNTED ('+_hn.length+') — MAIN assignment includes terminal '+term+':\n'+(_hn.join(', ')||'none'));
+  return {v,raw};
+}
 function _recalcRow(terminal, year){
   // Live-update calculated cells without full re-render
   const c = _reqCalc(terminal, year);
@@ -5915,6 +5949,11 @@ function _recalcRow(terminal, year){
   setTxt(tid+'-wcscope',    c.weeklyCallsScope!==null?Math.round(c.weeklyCallsScope).toLocaleString():'—');
   setTxt(tid+'-wmscope',    c.weeklyMovesScope!==null?Math.round(c.weeklyMovesScope).toLocaleString():'—');
   setTxt(tid+'-necessary',  fmt(c.necessaryPlanners));
+  setTxt(tid+'-wmw',     c.weightedMoves!==null?Math.round(c.weightedMoves).toLocaleString():'—');
+  setTxt(tid+'-cfac',    c.callsFactor.toFixed(3));
+  setTxt(tid+'-poolcap', c.poolCap>0?Math.round(c.poolCap).toLocaleString():'—');
+  setTxt('req-stdcap',   c.stdCap!==null?Math.round(c.stdCap).toLocaleString()+' moves / day':'—');
+  { const hv=document.getElementById(tid+'-hired'); if(hv){ const w=_hiredView(c,terminal); hv.textContent=w.v; hv.dataset.tip=w.raw; } }
   setTxt(tid+'-wwl',  c.weeklyWorkload!==null?c.weeklyWorkload.toFixed(2):'Input missing');
   setTxt(tid+'-ppsr', c.plannersPerShiftReq!==null?c.plannersPerShiftReq.toFixed(2):'Input missing');
   setTxt(tid+'-rfte', c.requiredFTE!==null?c.requiredFTE.toFixed(1):'Input missing');
@@ -5989,6 +6028,12 @@ function renderFTERequired(){
     {type:'calc',  key:'pps',          label:'Planners per Shift',            note:'SLA ÷ 4 shifts'},
     {type:'calc',  key:'dpd',          label:'Delivery Capacity / day',       note:'Planners/shift × 3 shifts × PC'},
     {type:'sep'},
+    {type:'section', label:'🧭 Necessary Planners — Planning Capability Model'},
+    {type:'calc',  key:'wmw',          label:'Weighted Moves / week',         note:'Moves in Scope × Complexity Factor'},
+    {type:'calc',  key:'cfac',         label:'Calls Factor',                  note:'1 + Calls in Scope ÷ 365'},
+    {type:'calc',  key:'poolcap',      label:'Pool Capacity / day',           note:'Delivery Capacity / day added up for the pool terminals'},
+    {type:'stdcap'},
+    {type:'sep'},
     {type:'section', label:'🧮 Required FTE Model'},
     {type:'calc',  key:'wwl',          label:'Weekly Workload',               note:'Planner shifts per week', bold:true},
     {type:'calc',  key:'ppsr',         label:'Planners per Shift (Required)', note:'Larger of 1 and (Weekly Workload ÷ 21 shifts)'},
@@ -6007,6 +6052,10 @@ function renderFTERequired(){
   ROWS.forEach(row=>{
     if(row.type==='sep'){
       html+=`<tr><td colspan="${terminals.length+1}" style="height:6px;border:none;background:var(--bg)"></td></tr>`;
+      return;
+    }
+    if(row.type==='stdcap'){
+      html+=`<tr style="background:#F9FAFB"><td style="position:sticky;left:0;z-index:6;background:var(--bg2);padding:5px 12px;font-size:11px;font-weight:700;min-width:240px;max-width:240px;text-align:left;box-shadow:2px 0 0 var(--border2)">Standard Daily Capability<div style="font-size:9px;color:var(--text3);font-weight:400;margin-top:1px">Average Pool Capacity / day (pools with an SLA)</div></td><td colspan="${terminals.length}" style="text-align:center;padding:5px 6px"><span id="req-stdcap" style="color:var(--accent);font-weight:700;font-size:13px">${(_reqStdCap(y)!==null?Math.round(_reqStdCap(y)).toLocaleString()+' moves / day':'—')}</span></td></tr>`;
       return;
     }
     if(row.type==='total'){
@@ -6070,6 +6119,12 @@ function renderFTERequired(){
           if(row.key==='necessary'){
             const txt=c.necessaryPlanners!==null?c.necessaryPlanners.toFixed(2):'—';
             content=`<span id="${tid}-necessary" style="color:var(--accent);font-weight:700">${txt}</span>`;
+          } else if(row.key==='wmw'){
+            content=`<span id="${tid}-wmw" style="font-weight:700">${c.weightedMoves!==null?Math.round(c.weightedMoves).toLocaleString():'—'}</span>`;
+          } else if(row.key==='cfac'){
+            content=`<span id="${tid}-cfac">${c.callsFactor.toFixed(3)}</span>`;
+          } else if(row.key==='poolcap'){
+            content=`<span id="${tid}-poolcap">${c.poolCap>0?Math.round(c.poolCap).toLocaleString():'—'}</span>`;
           } else if(row.key==='wwl'||row.key==='ppsr'||row.key==='rfte'){
             const v={wwl:c.weeklyWorkload,ppsr:c.plannersPerShiftReq,rfte:c.requiredFTE}[row.key];
             const txt=v!==null?v.toFixed(row.key==='rfte'?1:2):'Input missing';
@@ -6085,13 +6140,9 @@ function renderFTERequired(){
           } else if(row.key==='wmScope'){
             content=`<span id="${tid}-wmscope" style="font-weight:700">${c.weeklyMovesScope!==null?Math.round(c.weeklyMovesScope).toLocaleString():'—'}</span>`;
           } else if(row.key==='hired'){
-            const _hn=c.hiredList.map(p=>((p.firstName||'')+' '+(p.lastName||'')).trim()).sort();
-            const _hi=c.hiredInfo;
-            const _hv=_hi?(Number.isInteger(_hi.take)?_hi.take:_hi.take.toFixed(1)):_hn.length;
-            const _tipRaw=_hi?('POOL '+_hi.pool.name+' — '+_hn.length+' active planners (MAIN pool), shared between the pool terminals (never above the SLA):\n'+(_hn.join(', ')||'none')+'\nAllocated to '+term+': '+_hv)
-                             :('PLANNERS COUNTED ('+_hn.length+') — MAIN assignment includes terminal '+term+':\n'+(_hn.join(', ')||'none'));
-            const _tip=_tipRaw.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
-            content=`<span class="rt-tip" data-tip="${_tip}" style="font-weight:700;cursor:help;border-bottom:1px dotted var(--text3)">${_hv}</span>`;
+            const _hvw=_hiredView(c,term);
+            const _tip=_hvw.raw.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+            content=`<span id="${tid}-hired" class="rt-tip" data-tip="${_tip}" style="font-weight:700;cursor:help;border-bottom:1px dotted var(--text3)">${_hvw.v}</span>`;
           } else if(row.key==='total-cf'){
             content=`<span id="${tid}-cf" style="font-weight:700">${c.totalCF.toFixed(2)}</span>`;
           } else if(row.key==='pps'){
@@ -6112,9 +6163,9 @@ function renderFTERequired(){
   html+=`</tbody></table></div>
   <div style="margin-top:14px;padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:10px;color:var(--text3);line-height:1.6">
     <strong>📐 Formula (Excel row 7):</strong>
-    Necessary Planners = ((Weekly Moves Scope × CF) ÷ ${PC}) × (1 + Weekly Calls Scope ÷ 365)
-    &nbsp;·&nbsp; <strong>PC = ${PC} moves/shift</strong> &nbsp;·&nbsp; Year: <strong>${y}</strong>
-    <br><span style="color:var(--blue)">ℹ Scope values are direct inputs (not % — enter the actual scoped number)</span>
+    Necessary Planners = ((Weekly Moves Scope × CF) ÷ Standard Daily Capability) × (1 + Weekly Calls Scope ÷ 365)
+    &nbsp;·&nbsp; <strong>Standard Daily Capability = ${_reqStdCap(y)!==null?Math.round(_reqStdCap(y)).toLocaleString():'—'} moves/day</strong> &nbsp;·&nbsp; <strong>PC = ${PC} moves/shift</strong> &nbsp;·&nbsp; Year: <strong>${y}</strong>
+    <br><span style="color:var(--blue)">ℹ Scope = Total × Scope % (the % is entered per terminal)</span>
   </div>`+_reqDefsHTML(y);
 
   body.innerHTML=html;
