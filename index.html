@@ -978,6 +978,7 @@ tbody tr:hover td{background:var(--bg3)}
           <div class="upload-tab active" id="tttab-turnaround" onclick="switchTTTab('turnaround')">📊 FTE Turnaround</div>
           <div class="upload-tab" id="tttab-required" onclick="switchTTTab('required')">🧮 FTE Required Analysis</div>
           <div class="upload-tab" id="tttab-dashboard" onclick="switchTTTab('dashboard')">📈 Dashboard</div>
+          <div class="upload-tab" id="tttab-progress" onclick="switchTTTab('progress')">🚢 Terminal Progress</div>
         </div>
         <div style="padding:16px 20px;flex:1;overflow-y:auto" id="tt-body">
           <div style="text-align:center;padding:60px;color:var(--text3)">Loading…</div>
@@ -5551,7 +5552,7 @@ async function removeTerminal(t){
 // FTE REQUIRED ANALYSIS
 // ══════════════════════════════════════
 // Formula (from Excel FTE sheet row 7):
-//   Necessary Planners = ((WeeklyMovesScope × CF) / PlannerCapabilityPerDay) × (1 + WeeklyCallsScope/360)
+//   Necessary Planners = ((WeeklyMovesScope × CF) / PlannerCapabilityPerDay) × (1 + WeeklyCallsScope/365)
 // Where WeeklyMovesScope and WeeklyCallsScope are DIRECT inputs (not computed from total × %)
 // PlannerCapabilityPerDay = T24 = 1000 (global param)
 //
@@ -5602,7 +5603,7 @@ let currentTTTab = 'turnaround';
 async function switchTTTab(tab){
   await flushFirebaseWrites();
   currentTTTab = tab;
-  ['turnaround','required','dashboard'].forEach(t=>{
+  ['turnaround','required','dashboard','progress'].forEach(t=>{
     document.getElementById('tttab-'+t)?.classList.toggle('active', t===tab);
   });
   const addBtn=document.getElementById('btn-add-terminal');
@@ -5612,9 +5613,10 @@ async function switchTTTab(tab){
   if(addBtn)  addBtn.style.display  = tab==='turnaround'?'':'none';
   if(cfBtn)   cfBtn.style.display   = tab==='required'?'':'none';
   if(saveBtn) saveBtn.style.display = tab==='required'?'':'none';
-  if(yearSel) yearSel.style.display = tab==='dashboard'?'none':'';
+  if(yearSel) yearSel.style.display = (tab==='dashboard'||tab==='progress')?'none':'';
   if(tab==='turnaround') renderTurnaround();
   else if(tab==='required'){ FTE_REQ_DATA._loaded=false; renderFTERequired(); }
+  else if(tab==='progress') renderTerminalProgress();
   else renderFTEDashboard();
 }
 
@@ -5720,6 +5722,48 @@ function updateReqCF(terminal, year, element, value){
   queueReqSave().catch(()=>{});
 }
 
+// Fixed pool priority (built in, not editable, not displayed)
+const _REQ_PRIORITY=[['ITVAD','SEGOT','HRRJK','DKAAR'],['NGAPP','NGONN','LWRML'],['JOAQJ','BHBAH']];
+function _reqNum(v){return (v!==undefined&&v!==null&&v!==''&&!isNaN(parseFloat(v)))?parseFloat(v):null;}
+function _reqNecessaryOnly(terminal,year){
+  const e=((FTE_REQ_DATA.terminals||{})[terminal]||{})[String(year)]||{};
+  const PC=FTE_REQ_DATA.plannerCapability||1000;
+  const cf=Object.values(e.cfValues||{}).reduce((a,v)=>a+(parseFloat(v)||0),0);
+  const lp=(tot,sc)=>(tot&&sc!==undefined&&sc!==null)?(sc/tot*100):null;
+  const cp=e.callsScopePct!==undefined?e.callsScopePct:lp(e.weeklyCalls,e.weeklyCallsScope);
+  const mp=e.movesScopePct!==undefined?e.movesScopePct:lp(e.weeklyMoves,e.weeklyMovesScope);
+  const cs=(e.weeklyCalls!==undefined&&cp!==null)?e.weeklyCalls*cp/100:(e.weeklyCallsScope!==undefined?e.weeklyCallsScope:null);
+  const ms=(e.weeklyMoves!==undefined&&mp!==null)?e.weeklyMoves*mp/100:(e.weeklyMovesScope!==undefined?e.weeklyMovesScope:null);
+  if(ms!==null&&ms>0&&cf>0) return ((ms*cf)/PC)*(cs!==null?(1+cs/365):1);
+  if(ms!==null&&ms===0) return 0;
+  return null;
+}
+// Planners of a pool are shared between the pool's terminals in priority order; a terminal never receives more than its SLA.
+function _reqPoolInfo(terminal,year){
+  const T=String(terminal).trim().toUpperCase();
+  const grp=_REQ_PRIORITY.find(g=>g.includes(T)); if(!grp) return null;
+  const pool=(POOLS||[]).find(p=>(p.terminals||[]).some(t=>String(t).trim().toUpperCase()===T)); if(!pool) return null;
+  const members=PLANNERS.filter(p=>p.position==='Operations Planner'&&(p.status||'active')==='active'&&
+    getAssignments(p.uid).some(a=>a.role==='main'&&a.era!=='sup'&&a.poolId===pool.id));
+  const terms=FTE_DATA.terminals||[];
+  let left=members.length, take=0;
+  for(const g of grp){
+    const real=terms.find(t=>String(t).trim().toUpperCase()===g); if(!real) continue;
+    const e=((FTE_REQ_DATA.terminals||{})[real]||{})[String(year)]||{};
+    const sla=_reqNum(e.plannersAgreed);
+    let amt;
+    if(sla!==null) amt=sla; else { const n=_reqNecessaryOnly(real,year); amt=n!==null?Math.ceil(n):0; }
+    const t=Math.max(0,Math.min(amt,left));
+    if(g===T) take=t;
+    left-=t;
+  }
+  return {pool, members, take};
+}
+function _reqHiredList(terminal){
+  const T=String(terminal).trim().toUpperCase();
+  return PLANNERS.filter(p=>p.position==='Operations Planner'&&(p.status||'active')==='active'&&
+    getAssignments(p.uid).some(a=>a.role==='main'&&a.era!=='sup'&&(a.terminals||[]).some(t=>String(t).trim().toUpperCase()===T)));
+}
 function _reqCalc(terminal, year){
   // Returns all computed values for a terminal/year
   const entry=_getReqEntry(terminal,year);
@@ -5733,37 +5777,87 @@ function _reqCalc(terminal, year){
   // CF
   const totalCF=Object.values(cfVals).reduce((s,v)=>s+(parseFloat(v)||0),0);
 
-  // Scope values — DIRECT inputs (rows 15 & 16 in Excel)
-  const weeklyCallsScope = entry.weeklyCallsScope !== undefined ? entry.weeklyCallsScope : null;
-  const weeklyMovesScope = entry.weeklyMovesScope !== undefined ? entry.weeklyMovesScope : null;
+  // Scope % is ENTERED per terminal; SPC Scope = Total × Scope %.
+  // (older data that only has a direct scope value keeps working: its % is derived from scope ÷ total)
+  const _legacyPct=(tot,sc)=>(tot&&sc!==undefined&&sc!==null)?(sc/tot*100):null;
+  const weeklyCallsPct = entry.callsScopePct!==undefined ? entry.callsScopePct : _legacyPct(entry.weeklyCalls,entry.weeklyCallsScope);
+  const weeklyMovesPct = entry.movesScopePct!==undefined ? entry.movesScopePct : _legacyPct(entry.weeklyMoves,entry.weeklyMovesScope);
+  const weeklyCallsScope = (entry.weeklyCalls!==undefined && weeklyCallsPct!==null) ? entry.weeklyCalls*weeklyCallsPct/100 : (entry.weeklyCallsScope!==undefined?entry.weeklyCallsScope:null);
+  const weeklyMovesScope = (entry.weeklyMoves!==undefined && weeklyMovesPct!==null) ? entry.weeklyMoves*weeklyMovesPct/100 : (entry.weeklyMovesScope!==undefined?entry.weeklyMovesScope:null);
 
-  // Scope % — derived display only (scope / total)
-  const weeklyCallsPct  = (entry.weeklyCalls && weeklyCallsScope !== null) ? (weeklyCallsScope / entry.weeklyCalls * 100) : null;
-  const weeklyMovesPct  = (entry.weeklyMoves && weeklyMovesScope !== null) ? (weeklyMovesScope / entry.weeklyMoves * 100) : null;
-
-  // Excel formula: = ((WeeklyMovesScope × CF) / PC) × (1 + WeeklyCallsScope/360)
+  // Excel formula: = ((WeeklyMovesScope × CF) / PC) × (1 + WeeklyCallsScope/365)
   let necessaryPlanners = null;
   if(weeklyMovesScope !== null && weeklyMovesScope > 0 && totalCF > 0){
-    const callsAdj = weeklyCallsScope !== null ? (1 + weeklyCallsScope/360) : 1;
+    const callsAdj = weeklyCallsScope !== null ? (1 + weeklyCallsScope/365) : 1;
     necessaryPlanners = ((weeklyMovesScope * totalCF) / PC) * callsAdj;
   } else if(weeklyMovesScope !== null && weeklyMovesScope === 0){
     necessaryPlanners = 0;
   }
 
+  // Required FTE Model (read-only; shifts per week = 3 shifts a day x 7 days = 21; crews = 4)
+  const weeklyWorkload = (weeklyMovesScope!==null && weeklyCallsScope!==null && totalCF>0 && PC>0)
+      ? ((weeklyMovesScope*totalCF)/PC)*(1+weeklyCallsScope/365) : null;
+  const plannersPerShiftReq = weeklyWorkload!==null ? Math.max(1, weeklyWorkload/21) : null;
+  const requiredFTE = plannersPerShiftReq!==null ? plannersPerShiftReq*4 : null;
+
   // Gaps
   const gapSLAvsNecessary = (agreedAvg !== null && necessaryPlanners !== null) ? agreedAvg - necessaryPlanners : null;
-  const currentlyHired = entry.currentlyHired !== undefined ? entry.currentlyHired : null;
+  // Currently hired = active Operations Planners whose MAIN assignment includes this TERMINAL (not the pool)
+  const hiredInfo=_reqPoolInfo(terminal,year);
+  const _hiredList=hiredInfo?hiredInfo.members:_reqHiredList(terminal);
+  const currentlyHired = hiredInfo?hiredInfo.take:_hiredList.length;
   const gapNecessaryvsHired = (necessaryPlanners !== null && currentlyHired !== null) ? necessaryPlanners - currentlyHired : null;
 
   // Delivery capacity metrics
   const plannersPerShift = agreedAvg !== null ? agreedAvg / 4 : null;
   const deliveryPerDay   = plannersPerShift !== null ? plannersPerShift * 3 * PC : null;
 
-  return { agreedAvg, totalCF, weeklyCallsScope, weeklyMovesScope, weeklyCallsPct, weeklyMovesPct,
+  return { hiredInfo, weeklyWorkload, plannersPerShiftReq, requiredFTE, hiredList:_hiredList, agreedAvg, totalCF, weeklyCallsScope, weeklyMovesScope, weeklyCallsPct, weeklyMovesPct,
            necessaryPlanners, gapSLAvsNecessary, currentlyHired, gapNecessaryvsHired,
            plannersPerShift, deliveryPerDay, PC };
 }
 
+function _reqTotalFTE(year){
+  const terms=FTE_DATA.terminals||[]; let sum=0, miss=0;
+  terms.forEach(t=>{ const v=_reqCalc(t,year).requiredFTE; if(v===null) miss++; else sum+=v; });
+  return {sum, miss, n:terms.length};
+}
+function _reqTotalTxt(year){
+  const t=_reqTotalFTE(year);
+  return t.miss===0 ? t.sum.toFixed(1) : 'Input missing ('+t.miss+' of '+t.n+' terminals)';
+}
+function _reqDefsHTML(y){
+  const PC=FTE_REQ_DATA.plannerCapability||1000;
+  const cf=Object.keys(FTE_REQ_DATA.cfElements||{}).join(', ');
+  return `<div style="margin-top:14px;padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:10px;color:var(--text2);line-height:1.65">
+    <strong style="font-size:11px">📐 Formula Definitions — Required FTE Model</strong> &nbsp;·&nbsp; Year: <strong>${y}</strong> &nbsp;·&nbsp; Planner Capability: <strong>${PC} moves per shift</strong>
+    <div style="margin-top:6px"><strong>Per terminal</strong></div>
+    <ul style="margin:2px 0 6px 16px;padding:0">
+      <li><b>Weekly Calls (Total)</b> — the average number of vessel calls per week at the terminal, entered manually.</li>
+      <li><b>Weekly Moves (Total)</b> — the average number of container moves per week at the terminal, entered manually.</li>
+      <li><b>Calls Scope Percentage</b> and <b>Moves Scope Percentage</b> — the share of the terminal's calls and moves handled by the Shared Planning Center, entered manually.</li>
+      <li><b>Weekly Calls in Scope</b> = Weekly Calls (Total) × Calls Scope Percentage ÷ 100. The vessel calls per week that the Shared Planning Center handles for the terminal.</li>
+      <li><b>Weekly Moves in Scope</b> = Weekly Moves (Total) × Moves Scope Percentage ÷ 100. The container moves per week that the Shared Planning Center handles for the terminal.</li>
+      <li><b>Complexity Factor</b> = the sum of the Complexity Factor elements. The elements are ${cf}. Together they show how hard the terminal is to plan: the higher the value, the more effort each move takes.</li>
+    </ul>
+    <div><strong>Global settings</strong></div>
+    <ul style="margin:2px 0 6px 16px;padding:0">
+      <li><b>Planner Capability</b> — the number of moves one planner can handle in one shift (currently ${PC}).</li>
+      <li><b>Shifts per Day = 3</b> and <b>Crews = 4</b> — the same values used in the Delivery Capacity section.</li>
+      <li><b>Shifts per Week = 21</b> — Shifts per Day × 7 days.</li>
+    </ul>
+    <div><strong>Calculation steps</strong></div>
+    <ol style="margin:2px 0 6px 16px;padding:0">
+      <li>Weekly Calls in Scope = Weekly Calls (Total) × Calls Scope Percentage ÷ 100.</li>
+      <li>Weekly Moves in Scope = Weekly Moves (Total) × Moves Scope Percentage ÷ 100.</li>
+      <li>Weekly Workload (planner shifts per week) = ((Weekly Moves in Scope × Complexity Factor) ÷ Planner Capability) × (1 + Weekly Calls in Scope ÷ 365).</li>
+      <li>Shifts per Week = Shifts per Day × 7 = 21.</li>
+      <li>Planners per Shift (Required) = the larger of 1 and (Weekly Workload ÷ Shifts per Week).</li>
+      <li>Required FTE (full-time equivalent planners) = Planners per Shift (Required) × Crews (4).</li>
+    </ol>
+    <div><strong>Minimum rule:</strong> every terminal needs at least 1 planner on each shift, so Planners per Shift (Required) is never below 1. If an input is missing, or the Complexity Factor total is 0, the cell shows “Input missing”.</div>
+  </div>`;
+}
 function _recalcRow(terminal, year){
   // Live-update calculated cells without full re-render
   const c = _reqCalc(terminal, year);
@@ -5782,7 +5876,13 @@ function _recalcRow(terminal, year){
   };
 
   setTxt(tid+'-cf',         fmt(c.totalCF));
+  setTxt(tid+'-wcscope',    c.weeklyCallsScope!==null?Math.round(c.weeklyCallsScope).toLocaleString():'—');
+  setTxt(tid+'-wmscope',    c.weeklyMovesScope!==null?Math.round(c.weeklyMovesScope).toLocaleString():'—');
   setTxt(tid+'-necessary',  fmt(c.necessaryPlanners));
+  setTxt(tid+'-wwl',  c.weeklyWorkload!==null?c.weeklyWorkload.toFixed(2):'Input missing');
+  setTxt(tid+'-ppsr', c.plannersPerShiftReq!==null?c.plannersPerShiftReq.toFixed(2):'Input missing');
+  setTxt(tid+'-rfte', c.requiredFTE!==null?c.requiredFTE.toFixed(1):'Input missing');
+  setTxt('req-total-fte', _reqTotalTxt(year));
   setTxt(tid+'-pps',        fmt(c.plannersPerShift));
   setTxt(tid+'-dpd',        c.deliveryPerDay!==null ? Math.round(c.deliveryPerDay).toLocaleString() : '—');
 
@@ -5828,10 +5928,10 @@ function renderFTERequired(){
     {type:'section', label:'📋 SLA & Staffing'},
     {type:'input', key:'agreed',       label:'Planners Agreed (SLA)',         field:'plannersAgreed', step:1, note:'Manual entry — saved to database'},
     {type:'calc',  key:'necessary',    label:'Necessary Planners',            bold:true, accent:true,
-                   note:'Formula: ((Moves Scope × CF) / PC) × (1 + Calls Scope / 360)'},
+                   note:'((Moves Scope × CF) / PC) × (1 + Calls Scope / 365) — Scope = Total × Scope %'},
     {type:'calc',  key:'gap-sla',      label:'Gap: SLA vs Necessary',         bold:true,
                    note:'+ve = SLA is generous  |  −ve = SLA under-promises'},
-    {type:'input', key:'hired',        label:'Currently Hired Planners',      field:'currentlyHired', step:1},
+    {type:'calc',  key:'hired',        label:'Currently Hired Planners',      note:'Auto: pool planners shared between the pool terminals, never above SLA'},
     {type:'calc',  key:'gap-hire',     label:'Gap: Necessary vs Hired',       bold:true,
                    note:'+ve = must hire more  |  −ve = over-staffed'},
     {type:'input', key:'supCost',      label:'Supervisors Cost (per shift)',   field:'supervisorCost', step:1, def:5},
@@ -5839,13 +5939,11 @@ function renderFTERequired(){
     {type:'sep'},
     {type:'section', label:'📞 Volume Inputs'},
     {type:'input', key:'wcTotal',      label:'Weekly Calls (Total)',          field:'weeklyCalls', step:1},
-    {type:'input', key:'wcScope',      label:'Weekly Calls (SPC Scope)',      field:'weeklyCallsScope', step:1,
-                   note:'Direct value used in formula'},
-    {type:'calc',  key:'wcPct',        label:'Calls Scope %',                 note:'Derived: Scope ÷ Total'},
+    {type:'input', key:'wcPct',        label:'Calls Scope %',                 field:'callsScopePct', step:0.1, pct:'calls', note:'Enter the % per terminal'},
+    {type:'calc',  key:'wcScope',      label:'Weekly Calls (SPC Scope)',      note:'Auto: Total × Scope %'},
     {type:'input', key:'wmTotal',      label:'Weekly Moves (Total)',          field:'weeklyMoves', step:100},
-    {type:'input', key:'wmScope',      label:'Weekly Moves (SPC Scope)',      field:'weeklyMovesScope', step:100,
-                   note:'Direct value used in formula'},
-    {type:'calc',  key:'wmPct',        label:'Moves Scope %',                 note:'Derived: Scope ÷ Total'},
+    {type:'input', key:'wmPct',        label:'Moves Scope %',                 field:'movesScopePct', step:0.1, pct:'moves', note:'Enter the % per terminal'},
+    {type:'calc',  key:'wmScope',      label:'Weekly Moves (SPC Scope)',      note:'Auto: Total × Scope %'},
     {type:'sep'},
     {type:'section', label:'🔢 Complexity Factor'},
     ...cfKeys.map(el=>({type:'cf', key:'cf-'+el, label:el, cfKey:el})),
@@ -5855,19 +5953,29 @@ function renderFTERequired(){
     {type:'fixed', key:'pc',           label:'Planner Capability / shift',    value:PC, note:'Global param — set in ⚙ CF Elements'},
     {type:'calc',  key:'pps',          label:'Planners per Shift',            note:'SLA ÷ 4 shifts'},
     {type:'calc',  key:'dpd',          label:'Delivery Capacity / day',       note:'Planners/shift × 3 shifts × PC'},
+    {type:'sep'},
+    {type:'section', label:'🧮 Required FTE Model'},
+    {type:'calc',  key:'wwl',          label:'Weekly Workload',               note:'Planner shifts per week', bold:true},
+    {type:'calc',  key:'ppsr',         label:'Planners per Shift (Required)', note:'Larger of 1 and (Weekly Workload ÷ 21 shifts)'},
+    {type:'calc',  key:'rfte',         label:'Required FTE',                  note:'Planners per Shift (Required) × 4 crews', bold:true, accent:true},
+    {type:'total'},
   ];
 
   const colW = 150;
   let html=`<div style="overflow-x:auto">
   <table class="fte-tbl" style="min-width:${240+terminals.length*colW}px;border-collapse:collapse">
     <thead><tr>
-      <th style="min-width:240px;text-align:left;position:sticky;left:0;z-index:2;background:var(--bg3);padding:8px 12px;font-size:11px">Metric</th>
+      <th style="min-width:240px;text-align:left;position:sticky;left:0;z-index:7;background:var(--bg3);padding:8px 12px;font-size:11px;box-shadow:2px 0 0 var(--border2)">Metric</th>
       ${terminals.map(t=>`<th style="min-width:${colW}px;text-align:center;padding:8px;font-size:11px">${t}</th>`).join('')}
     </tr></thead><tbody>`;
 
   ROWS.forEach(row=>{
     if(row.type==='sep'){
       html+=`<tr><td colspan="${terminals.length+1}" style="height:6px;border:none;background:var(--bg)"></td></tr>`;
+      return;
+    }
+    if(row.type==='total'){
+      html+=`<tr style="background:#F9FAFB"><td style="position:sticky;left:0;z-index:6;background:var(--bg2);padding:5px 12px;font-size:11px;font-weight:700;min-width:240px;max-width:240px;text-align:left;box-shadow:2px 0 0 var(--border2)">Total Required FTE (all terminals)<div style="font-size:9px;color:var(--text3);font-weight:400;margin-top:1px">Sum of Required FTE, year ${y}</div></td><td colspan="${terminals.length}" style="text-align:center;padding:5px 6px"><span id="req-total-fte" style="color:var(--accent);font-weight:700;font-size:13px">${_reqTotalTxt(y)}</span></td></tr>`;
       return;
     }
     if(row.type==='section'){
@@ -5880,7 +5988,7 @@ function renderFTERequired(){
                     row.type==='calc'?'background:#F9FAFB':'';
 
     html+=`<tr style="${rowBg}">
-      <td style="position:sticky;left:0;z-index:1;background:inherit;${rowBg};padding:5px 12px;font-size:11px;${isBold}min-width:240px">
+      <td style="position:sticky;left:0;z-index:6;background:var(--bg2);${rowBg};padding:5px 12px;font-size:11px;${isBold}min-width:240px;max-width:240px;text-align:left;box-shadow:2px 0 0 var(--border2)">
         ${row.label}
         ${row.note?`<div style="font-size:9px;color:var(--text3);font-weight:400;margin-top:1px">${row.note}</div>`:''}
       </td>`;
@@ -5904,7 +6012,7 @@ function renderFTERequired(){
           html+=numCell(c.agreedAvg!==null?`<b style="color:var(--blue)">${c.agreedAvg.toFixed(1)}</b>`:'<span style="color:var(--text3)">—</span>');
           break;
         case 'input':
-          html+=inputCell(row.field, row.step||1, row.def!==undefined?row.def:'');
+          html+=inputCell(row.field, row.step||1, row.pct?(entry[row.field]===undefined&&(row.pct==='calls'?c.weeklyCallsPct:c.weeklyMovesPct)!==null?(+(row.pct==='calls'?c.weeklyCallsPct:c.weeklyMovesPct).toFixed(1)):''):(row.def!==undefined?row.def:''));
           break;
         case 'fixed':
           html+=numCell(`<span style="color:var(--text3)">${row.value}</span>`);
@@ -5927,16 +6035,28 @@ function renderFTERequired(){
           if(row.key==='necessary'){
             const txt=c.necessaryPlanners!==null?c.necessaryPlanners.toFixed(2):'—';
             content=`<span id="${tid}-necessary" style="color:var(--accent);font-weight:700">${txt}</span>`;
+          } else if(row.key==='wwl'||row.key==='ppsr'||row.key==='rfte'){
+            const v={wwl:c.weeklyWorkload,ppsr:c.plannersPerShiftReq,rfte:c.requiredFTE}[row.key];
+            const txt=v!==null?v.toFixed(row.key==='rfte'?1:2):'Input missing';
+            content=`<span id="${tid}-${row.key}" style="font-weight:700${row.key==='rfte'?';color:var(--accent)':''}">${txt}</span>`;
           } else if(row.key==='gap-sla'){
             const g=c.gapSLAvsNecessary;
             content=`<span id="${tid}-gap-sla" style="font-weight:700;color:${g===null?'var(--text3)':g>=0?'var(--accent)':'var(--red)'}">${g!==null?(g>0?'+':'')+g.toFixed(2):'—'}</span>`;
           } else if(row.key==='gap-hire'){
             const h=c.gapNecessaryvsHired;
             content=`<span id="${tid}-gap-hire" style="font-weight:700;color:${h===null?'var(--text3)':h>0?'var(--red)':'var(--accent)'}">${h!==null?(h>0?'+':'')+h.toFixed(2):'—'}</span>`;
-          } else if(row.key==='wcPct'){
-            content=c.weeklyCallsPct!==null?c.weeklyCallsPct.toFixed(1)+'%':'<span style="color:var(--text3)">—</span>';
-          } else if(row.key==='wmPct'){
-            content=c.weeklyMovesPct!==null?c.weeklyMovesPct.toFixed(1)+'%':'<span style="color:var(--text3)">—</span>';
+          } else if(row.key==='wcScope'){
+            content=`<span id="${tid}-wcscope" style="font-weight:700">${c.weeklyCallsScope!==null?Math.round(c.weeklyCallsScope).toLocaleString():'—'}</span>`;
+          } else if(row.key==='wmScope'){
+            content=`<span id="${tid}-wmscope" style="font-weight:700">${c.weeklyMovesScope!==null?Math.round(c.weeklyMovesScope).toLocaleString():'—'}</span>`;
+          } else if(row.key==='hired'){
+            const _hn=c.hiredList.map(p=>((p.firstName||'')+' '+(p.lastName||'')).trim()).sort();
+            const _hi=c.hiredInfo;
+            const _hv=_hi?(Number.isInteger(_hi.take)?_hi.take:_hi.take.toFixed(1)):_hn.length;
+            const _tipRaw=_hi?('POOL '+_hi.pool.name+' — '+_hn.length+' active planners (MAIN pool), shared between the pool terminals (never above the SLA):\n'+(_hn.join(', ')||'none')+'\nAllocated to '+term+': '+_hv)
+                             :('PLANNERS COUNTED ('+_hn.length+') — MAIN assignment includes terminal '+term+':\n'+(_hn.join(', ')||'none'));
+            const _tip=_tipRaw.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+            content=`<span class="rt-tip" data-tip="${_tip}" style="font-weight:700;cursor:help;border-bottom:1px dotted var(--text3)">${_hv}</span>`;
           } else if(row.key==='total-cf'){
             content=`<span id="${tid}-cf" style="font-weight:700">${c.totalCF.toFixed(2)}</span>`;
           } else if(row.key==='pps'){
@@ -5957,10 +6077,10 @@ function renderFTERequired(){
   html+=`</tbody></table></div>
   <div style="margin-top:14px;padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:10px;color:var(--text3);line-height:1.6">
     <strong>📐 Formula (Excel row 7):</strong>
-    Necessary Planners = ((Weekly Moves Scope × CF) ÷ ${PC}) × (1 + Weekly Calls Scope ÷ 360)
+    Necessary Planners = ((Weekly Moves Scope × CF) ÷ ${PC}) × (1 + Weekly Calls Scope ÷ 365)
     &nbsp;·&nbsp; <strong>PC = ${PC} moves/shift</strong> &nbsp;·&nbsp; Year: <strong>${y}</strong>
     <br><span style="color:var(--blue)">ℹ Scope values are direct inputs (not % — enter the actual scoped number)</span>
-  </div>`;
+  </div>`+_reqDefsHTML(y);
 
   body.innerHTML=html;
 }
@@ -6205,6 +6325,85 @@ function _initChart(id, cfg){
   if(!ctx) return;
   if(ctx._chartInstance) ctx._chartInstance.destroy();
   ctx._chartInstance = new Chart(ctx, cfg);
+}
+
+
+// ══════════════════════════════════════
+// TERMINAL PROGRESS (growth per terminal, per year)
+// ══════════════════════════════════════
+let _tpSel='ALL';
+function renderTerminalProgress(){
+  const body=document.getElementById('tt-body');
+  body.innerHTML=`<div style="text-align:center;padding:40px;color:var(--text3)">⏳ Loading…</div>`;
+  loadFTERequired().then(_buildTerminalProgress).catch(e=>{ body.innerHTML=`<div style="color:var(--red);padding:20px">Error loading data: ${e.message}</div>`; });
+}
+function _tpSetSel(v){ _tpSel=v; _buildTerminalProgress(); }
+function _tpData(){
+  const terms=FTE_DATA.terminals||[];
+  const list=_tpSel==='ALL'?terms:terms.filter(t=>t===_tpSel);
+  const yearSet=new Set();
+  list.forEach(t=>Object.keys((FTE_REQ_DATA.terminals||{})[t]||{}).forEach(y=>{
+    const e=FTE_REQ_DATA.terminals[t][y]||{};
+    if(_reqNum(e.weeklyCalls)!==null||_reqNum(e.weeklyMoves)!==null||_reqNum(e.plannersAgreed)!==null) yearSet.add(parseInt(y));
+  }));
+  const years=[...yearSet].sort((a,b)=>a-b);
+  const agg=(fn)=>years.map(y=>{ let sum=0,any=false; list.forEach(t=>{const v=fn(t,y); if(v!==null){sum+=v;any=true;}}); return any?sum:null; });
+  const ent=(t,y)=>((FTE_REQ_DATA.terminals||{})[t]||{})[String(y)]||{};
+  return {years,
+    calls:agg((t,y)=>_reqNum(ent(t,y).weeklyCalls)),
+    moves:agg((t,y)=>_reqNum(ent(t,y).weeklyMoves)),
+    sla:agg((t,y)=>_reqNum(ent(t,y).plannersAgreed)),
+    fte:years.map(y=>{ let sum=0,ok=list.length>0; list.forEach(t=>{const v=_reqCalc(t,y).requiredFTE; if(v===null) ok=false; else sum+=v;}); return ok?sum:null; })};
+}
+function _tpGrowth(label,arr,years,dec){
+  const idx=arr.map((v,i)=>v!==null?i:-1).filter(i=>i>=0);
+  if(idx.length<2) return `<div class="dx-chip">${label}: not enough years entered</div>`;
+  const a=arr[idx[0]], b=arr[idx[idx.length-1]];
+  const pct=a?((b-a)/a*100):null;
+  const f=v=>Number(v.toFixed(dec)).toLocaleString();
+  return `<div class="dx-chip">${label}: <b>${f(a)}</b> (${years[idx[0]]}) → <b>${f(b)}</b> (${years[idx[idx.length-1]]})${pct!==null?' · '+(pct>=0?'+':'')+pct.toFixed(0)+'%':''}</div>`;
+}
+function _buildTerminalProgress(){
+  const body=document.getElementById('tt-body');
+  const terms=FTE_DATA.terminals||[];
+  if(!terms.length){ body.innerHTML=`<div style="padding:60px;text-align:center;color:var(--text3)">No terminals added yet. Add terminals in FTE Turnaround first.</div>`; return; }
+  if(_tpSel!=='ALL'&&!terms.includes(_tpSel)) _tpSel='ALL';
+  const d=_tpData();
+  const cell=(v,dec)=>v===null?'<span style="color:var(--text3)">—</span>':Number(v.toFixed(dec)).toLocaleString();
+  let html=`<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+      <span style="font-size:11px;font-weight:700">Terminal</span>
+      <select onchange="_tpSetSel(this.value)" style="height:28px;font-size:12px;padding:0 8px;border:1px solid var(--border2);border-radius:var(--r)">
+        <option value="ALL"${_tpSel==='ALL'?' selected':''}>All terminals (total)</option>
+        ${terms.map(t=>`<option value="${t}"${_tpSel===t?' selected':''}>${t}</option>`).join('')}
+      </select>
+      <span style="font-size:10px;color:var(--text3)">Only years with entered data are shown — nothing is estimated.</span>
+    </div>`;
+  if(!d.years.length){
+    html+=`<div style="padding:50px;text-align:center;color:var(--text3);font-size:12px">No yearly data entered yet for ${_tpSel==='ALL'?'the terminals':_tpSel}. Enter Weekly Calls, Weekly Moves or SLA in FTE Required Analysis.</div>`;
+    body.innerHTML=html; return;
+  }
+  html+=`<div class="dx-ins">${_tpGrowth('Weekly Calls',d.calls,d.years,1)}${_tpGrowth('Weekly Moves',d.moves,d.years,0)}${_tpGrowth('Planners Agreed (SLA)',d.sla,d.years,1)}${_tpGrowth('Required FTE',d.fte,d.years,1)}</div>
+    <div class="dx-row r2">
+      <div class="dx-card"><div class="dx-ch">Volume growth <small>weekly calls and weekly moves (total) per year</small></div><div style="position:relative;height:280px"><canvas id="tp-vol"></canvas></div></div>
+      <div class="dx-card"><div class="dx-ch">Staffing vs growth <small>SLA and Required FTE against weekly moves</small></div><div style="position:relative;height:280px"><canvas id="tp-staff"></canvas></div></div>
+    </div>
+    <div class="dx-card" style="overflow-x:auto"><div class="dx-ch">Data by year</div>
+      <table class="fte-tbl" style="border-collapse:collapse;font-size:11px;width:100%">
+        <thead><tr><th style="text-align:left;padding:6px 10px">Year</th><th>Weekly Calls</th><th>Weekly Moves</th><th>SLA planners</th><th>Required FTE</th></tr></thead>
+        <tbody>${d.years.map((y,i)=>`<tr><td style="padding:5px 10px;font-weight:700">${y}</td><td style="text-align:center">${cell(d.calls[i],1)}</td><td style="text-align:center">${cell(d.moves[i],0)}</td><td style="text-align:center">${cell(d.sla[i],1)}</td><td style="text-align:center">${cell(d.fte[i],1)}</td></tr>`).join('')}</tbody>
+      </table></div>`;
+  body.innerHTML=html;
+  const lbl=d.years.map(String);
+  const axis=(pos,title,grid)=>({position:pos,beginAtZero:true,title:{display:true,text:title,font:{size:10}},grid:{drawOnChartArea:grid}});
+  _initChart('tp-vol',{type:'bar',data:{labels:lbl,datasets:[
+      {type:'bar',label:'Weekly Moves',data:d.moves,backgroundColor:'rgba(59,130,246,.75)',borderRadius:6,yAxisID:'y'},
+      {type:'line',label:'Weekly Calls',data:d.calls,borderColor:'#FF6441',backgroundColor:'#FF6441',tension:.3,pointRadius:4,yAxisID:'y1'}]},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{position:'bottom'}},scales:{y:axis('left','Moves per week',true),y1:axis('right','Calls per week',false)}}});
+  _initChart('tp-staff',{type:'bar',data:{labels:lbl,datasets:[
+      {type:'bar',label:'Planners Agreed (SLA)',data:d.sla,backgroundColor:'rgba(0,197,176,.8)',borderRadius:6,yAxisID:'y'},
+      {type:'bar',label:'Required FTE',data:d.fte,backgroundColor:'rgba(139,92,246,.8)',borderRadius:6,yAxisID:'y'},
+      {type:'line',label:'Weekly Moves',data:d.moves,borderColor:'#3B82F6',backgroundColor:'#3B82F6',tension:.3,pointRadius:4,yAxisID:'y1'}]},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{position:'bottom'}},scales:{y:axis('left','Planners / FTE',true),y1:axis('right','Moves per week',false)}}});
 }
 
 function renderFTEDashboard(){
