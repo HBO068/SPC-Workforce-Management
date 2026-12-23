@@ -2715,7 +2715,7 @@ function renderHiringNeedDashboard(){
     const borderColor = !hasTarget ? 'rgba(148,163,184,.3)' : gap>0 ? 'rgba(220,38,38,.3)' : gap<0 ? 'rgba(245,158,11,.3)' : 'rgba(34,197,94,.2)';
     const gapLabel = !hasTarget ? `${mainActive} assigned` : gap>0 ? `+${gap} needed` : gap<0 ? `${Math.abs(gap)} over` : '✓ Staffed';
     const subLabel = !hasTarget ? `${mainActive} main · no FTE target set` : `${mainActive} main / ${target} target FTE`;
-    return `<div class="rt-tip" data-tip="${String(_tip).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}" style="background:var(--bg2);border-radius:8px;padding:12px 14px;min-width:150px;flex:1;border:1px solid ${borderColor}">
+    return `<div style="background:var(--bg2);border-radius:8px;padding:12px 14px;min-width:150px;flex:1;border:1px solid ${borderColor}">
       <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
         <span style="width:10px;height:10px;border-radius:3px;background:${pool.color||'#334155'};display:inline-block"></span>
         <span style="font-weight:700;font-size:12px">${pool.name}</span>
@@ -5629,20 +5629,45 @@ async function loadFTERequired(){
       if(d.cfElements) FTE_REQ_DATA.cfElements=d.cfElements;
       if(d.terminals) FTE_REQ_DATA.terminals=d.terminals;
     }
+    const _n=_cfNormalize();
+    if(_n>0){ toast(_n+' saved CF selection(s) were not in the new CF lists and were reset to 0','err'); queueReqSave().catch(()=>{}); }
   }catch(e){}
 }
 
 async function saveFTERequired(){try{await queueReqSave();toast('FTE Required saved to Firebase ✓')}catch(e){toast('Save failed: '+e.message,'err')}}
 
 // CF display names + meanings (internal keys stay unchanged so saved data keeps working)
-const _CF_LABEL={'Static Planning':'Static Planning (CF)','Cargo Control':'Cargo Control (CF)','Communication':'Communication Factor (CF)','Planning Steps':'Planning Steps (CF)','Reporting/Archiving':'Reporting End of Op (CF) or Data Handling (Archiving)','Berthing Tool':'Berthing tool updating (CF)'};
+const _CF_LABEL={'Static Planning':'Static Planning (CF)','Cargo Control':'Cargo Control (CF)','Communication':'Communication Factor (CF)','Planning Steps':'Planning Steps (CF)','Reporting/Archiving':'Reporting & Data Handling','Berthing Tool':'Berthing tool updating (CF)'};
 const _CF_TIP={
- 'Static Planning':'Auto-stow 0.5 // Manual Planning 1',
- 'Cargo Control':'Tranship Cargo Control Complexity 0.5 / Gateways Cargo Control 1.5 Discharge 0.5 & Load 1',
- 'Communication':'Normal Communication 0.1, Moderate Communication 0.2, Hard Communication 0.3 (Daily Meetings+Sign Off+Alignment Calls)',
- 'Planning Steps':'Standard Tasks 0.1 / Moderate Tasks 0.2 / Complex Tasks 0.3',
- 'Reporting/Archiving':'0 if we do not do any reporting, 0.1 if we do\n0.5 if we are doing TDR & VPR\n0.05 for Timeline',
- 'Berthing Tool':'Berthing Tool Update: 0.1 if we do it, 0 if not'};
+ 'Static Planning':'• Auto-stow 0.5\n• Manual Planning 1',
+ 'Cargo Control':'• Tranship Cargo Control Complexity 0.5\n• Gateways Cargo Control 1.5 (Discharge 0.5 & Load 1)',
+ 'Communication':'• Normal Communication 0.1\n• Moderate Communication (Daily Meetings) 0.2\n• Hard Communication 0.3 (Daily Meetings+Sign Off+Alignment Calls)',
+ 'Planning Steps':'• Standard Tasks 0.1\n• Moderate Tasks 0.2\n• Complex Tasks 0.3',
+ 'Reporting/Archiving':'• Timeline Documentation, Workflow Handling & Archiving 0.5\n• TDR & VPR 0.5\n• Both 1',
+ 'Berthing Tool':'• Berthing Tool Update: 0.5'};
+// Fixed order (as in the Excel) and fixed dropdown values for the six standard elements
+const _CF_ORDER=['Static Planning','Cargo Control','Communication','Planning Steps','Reporting/Archiving','Berthing Tool'];
+const _CF_OPTS={'Static Planning':[0,0.5,1],'Cargo Control':[0,0.5,1,1.5],'Communication':[0,0.1,0.2,0.3],'Planning Steps':[0,0.1,0.2,0.3],'Reporting/Archiving':[0,0.5,1],'Berthing Tool':[0,0.5]};
+function _cfKeys(){ const k=Object.keys(FTE_REQ_DATA.cfElements||{}); return [..._CF_ORDER.filter(x=>k.includes(x)), ...k.filter(x=>!_CF_ORDER.includes(x))]; }
+// Make the fixed lists the only options and reset saved selections that are no longer valid to 0. Returns how many were reset.
+function _cfNormalize(){
+  const ce=FTE_REQ_DATA.cfElements||(FTE_REQ_DATA.cfElements={});
+  const ordered={};
+  _CF_ORDER.forEach(k=>{ ordered[k]=_CF_OPTS[k].slice(); });
+  Object.keys(ce).forEach(k=>{ if(!_CF_ORDER.includes(k)) ordered[k]=ce[k]; });
+  FTE_REQ_DATA.cfElements=ordered;
+  let n=0;
+  const T=FTE_REQ_DATA.terminals||{};
+  Object.keys(T).forEach(t=>Object.keys(T[t]||{}).forEach(y=>{
+    const cv=(T[t][y]||{}).cfValues; if(!cv) return;
+    _CF_ORDER.forEach(k=>{
+      if(cv[k]===undefined) return;
+      const v=parseFloat(cv[k])||0;
+      if(!_CF_OPTS[k].some(o=>Math.abs(o-v)<1e-9)){ cv[k]=0; n++; }
+    });
+  }));
+  return n;
+}
 const _cfLabel=k=>_CF_LABEL[k]||k;
 // CF element management modal
 function openCFSettings(){
@@ -5651,14 +5676,14 @@ function openCFSettings(){
     <h3>⚙️ CF Elements &amp; Options</h3>
     <div style="font-size:11px;color:var(--text3);margin-bottom:14px">Define the Complexity Factor elements and their available dropdown values. Each value adds to the total CF.</div>
     <div id="cf-el-list">`;
-  Object.entries(el).forEach(([name,opts])=>{
+  _cfKeys().forEach(name=>{ const opts=el[name];
     html+=`<div class="cf-el-row" data-name="${name}" style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:10px 12px;margin-bottom:8px">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
         <span style="font-weight:700;font-size:11px;flex:1">${_cfLabel(name)}</span>
-        <button class="btn sm danger" onclick="removeCFElement('${name}')">Remove element</button>
+        ${_CF_ORDER.includes(name)?'<span style="font-size:10px;color:var(--text3)">fixed values</span>':`<button class="btn sm danger" onclick="removeCFElement('${name}')">Remove element</button>`}
       </div>
       <div style="font-size:10px;color:var(--text3);margin-bottom:4px">Values (comma-separated):</div>
-      <input class="cf-opts-input" data-name="${name}" value="${opts.join(', ')}" style="width:100%;height:28px;font-size:11px;padding:0 8px;border:1px solid var(--border2);border-radius:var(--r);font-family:inherit">
+      <input class="cf-opts-input" data-name="${name}" value="${opts.join(', ')}" ${_CF_ORDER.includes(name)?'readonly':''} style="width:100%;height:28px;font-size:11px;padding:0 8px;border:1px solid var(--border2);border-radius:var(--r);font-family:inherit">
     </div>`;
   });
   html+=`</div>
@@ -5698,6 +5723,7 @@ function saveCFSettings(){
     const opts=inp.value.split(',').map(x=>parseFloat(x.trim())).filter(x=>!isNaN(x));
     if(name && opts.length) FTE_REQ_DATA.cfElements[name]=opts;
   });
+  _cfNormalize();
   const pcVal=parseFloat(document.getElementById('pc-val').value);
   if(!isNaN(pcVal)&&pcVal>0) FTE_REQ_DATA.plannerCapability=pcVal;
   closeModal('modal-cf');
@@ -5838,7 +5864,7 @@ function _reqTotalTxt(year){
 }
 function _reqDefsHTML(y){
   const PC=FTE_REQ_DATA.plannerCapability||1000;
-  const cf=Object.keys(FTE_REQ_DATA.cfElements||{}).map(_cfLabel).join(', ');
+  const cf=_cfKeys().map(_cfLabel).join(', ');
   return `<div style="margin-top:14px;padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:10px;color:var(--text2);line-height:1.65">
     <strong style="font-size:11px">📐 Formula Definitions — Required FTE Model</strong> &nbsp;·&nbsp; Year: <strong>${y}</strong> &nbsp;·&nbsp; Planner Capability: <strong>${PC} moves per shift</strong>
     <div style="margin-top:6px"><strong>Per terminal</strong></div>
@@ -5933,7 +5959,7 @@ function renderFTERequired(){
   // ── Build row definitions (mirror Excel rows 6-31) ──
   // type: 'auto'=computed from FTE Turnaround, 'input'=editable, 'calc'=formula,
   //       'cf'=CF dropdown, 'fixed'=global param, 'sep'=spacer, 'section'=header
-  const cfKeys=Object.keys(cfElements);
+  const cfKeys=_cfKeys();
   const ROWS = [
     {type:'section', label:'📋 SLA & Staffing'},
     {type:'input', key:'agreed',       label:'Planners Agreed (SLA)',         field:'plannersAgreed', step:1},
