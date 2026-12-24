@@ -7275,11 +7275,15 @@ async function _parseHistoryAsync(arrayBuffer, busyEl){
     const rowsRaw=XLSX.utils.sheet_to_json(ws2,{header:1,defval:null,raw:true});
 
     // Auto-detect header row: find the row containing 'UID' in col 1
-    let HEADER_ROW=3; // fallback
-    for(let r=0;r<Math.min(8,rowsRaw.length);r++){
-      const row=rowsRaw[r];
-      if(row && row[1]!==null && row[1]!==undefined && row[1].toString().trim()==='UID'){ HEADER_ROW=r; break; }
+    let HEADER_ROW=-1;
+    for(let r=0;r<Math.min(40,rowsRaw.length)&&HEADER_ROW<0;r++){
+      const row=rowsRaw[r]; if(!row) continue;
+      for(let c=0;c<4;c++){
+        const v=row[c]; if(v===null||v===undefined) continue;
+        if(v.toString().replace(/[\s\u00a0]+/g,'').toUpperCase()==='UID'){ HEADER_ROW=r; break; }
+      }
     }
+    if(HEADER_ROW<0){ busyEl.style.display='none'; toast('Could not find the header row (the row that contains "UID") in the first 40 rows of this file','error'); return; }
     const DATA_START=HEADER_ROW+1;
 
     // Auto-detect DATE_START: scan header row for first date-like value (serial or Date)
@@ -7317,15 +7321,40 @@ async function _parseHistoryAsync(arrayBuffer, busyEl){
       if(h===null||h===undefined||h==='') continue;
       let dateStr='';
       if(typeof h==='number'){
+        if(!(h>40000&&h<60000)) continue; // a plain number is not a date
         try{ const d=XLSX.SSF.parse_date_code(h); dateStr=`${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`; }catch(e){}
       } else if(h instanceof Date){
         dateStr=calendarDate(h);
       } else {
-        dateStr=_parseHistDate(h.toString());
+        const hs=h.toString().trim();
+        if(/^\d{1,2}[-\/]\d{1,2}[-\/]\d{4}$/.test(hs)||/^\d{4}-\d{2}-\d{2}/.test(hs)) dateStr=_parseHistDate(hs.slice(0,10).replace(/^(\d{4}-\d{2}-\d{2}).*$/,'$1'));
       }
       if(dateStr) dateColsRaw.push({col:c,date:dateStr});
     }
-    const useCols=dateColsRaw;
+    let useCols=dateColsRaw;
+    let _yearNote='';
+    if(!useCols.length){ busyEl.style.display='none'; toast('No date columns were found in the header row of this file','error'); return; }
+    // The row above the dates may hold weekday names. If they match the dates one (or more) year(s) away, the header dates are stale: correct them.
+    {
+      const wdRow=rowsRaw[HEADER_ROW-1]||[];
+      const NAMES=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+      const withWd=useCols.filter(x=>typeof wdRow[x.col]==='string'&&NAMES.includes(wdRow[x.col].trim().toLowerCase()));
+      if(withWd.length>=30){
+        const score=k=>{let ok=0;withWd.forEach(x=>{const [Y,M,D]=x.date.split('-').map(Number);const d=new Date(Date.UTC(Y+k,M-1,D));if(d.getUTCMonth()!==M-1)return;if(NAMES[d.getUTCDay()]===wdRow[x.col].trim().toLowerCase())ok++;});return ok/withWd.length;};
+        if(score(0)<0.5){
+          let best=null;
+          [1,-1,2,-2,3,-3].forEach(k=>{const sc=score(k);if(sc>=0.95&&(!best||sc>best.sc))best={k,sc};});
+          if(best){
+            const yrs=[...new Set(useCols.map(x=>x.date.slice(0,4)))].join('/');
+            useCols=useCols.map(x=>{const [Y,M,D]=x.date.split('-').map(Number);const d=new Date(Date.UTC(Y+best.k,M-1,D));return d.getUTCMonth()!==M-1?null:{col:x.col,date:`${Y+best.k}-${String(M).padStart(2,'0')}-${String(D).padStart(2,'0')}`};}).filter(Boolean);
+            const yrs2=[...new Set(useCols.map(x=>x.date.slice(0,4)))].join('/');
+            _yearNote=`⚠ The dates in the header of this file say <b>${yrs}</b>, but the weekday names above them match <b>${yrs2}</b>. The dates were read as <b>${yrs2}</b>. If that is wrong, fix the header dates in the Excel file and upload again.`;
+          } else {
+            _yearNote='⚠ The weekday names above the dates do not match the header dates, and no other year fits. Please check the dates in the file before saving.';
+          }
+        }
+      }
+    }
 
     const totalRows=rowsRaw.length-DATA_START;
     updateBusy(`Processing ${totalRows} employees across ${useCols.length} dates… (header row ${HEADER_ROW}, dates col ${DATE_START})`, 30);
@@ -7380,6 +7409,7 @@ async function _parseHistoryAsync(arrayBuffer, busyEl){
       ✅ Processed <b>${matched}</b> employees · ${forceOverride?`<b style="color:#0070C0">⚡ Force Override ON — all ${_histQueue.length} shifts will overwrite existing</b>`:`🔄 <b>${_histConflicts.length}</b> conflicts · ✓ <b>${_histQueue.length}</b> entries ready`}
     </div>`;
 
+    if(_yearNote) statsEl.innerHTML+=`<div style="margin-top:8px;padding:8px 12px;background:#FFF7E6;border:1px solid #F5C26B;border-radius:8px;font-size:11px;color:#8A5300">${_yearNote}</div>`;
     busyEl.style.display='none';
     if(_histConflicts.length && !forceOverride){
       _buildConflictTable('history');
