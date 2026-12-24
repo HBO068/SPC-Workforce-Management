@@ -1010,7 +1010,7 @@ tbody tr:hover td{background:var(--bg3)}
         </div>
         <div style="font-size:11px;color:var(--text3);margin:0 0 10px 2px">
           Showing employees active during the selected year. Balance is cumulative across all years.
-          <strong>2-year rule:</strong> only accruals from the last 2 calendar years count toward the balance.
+          <strong>24-month rule (from 1 Jan 2026):</strong> only accruals of the last 24 months count. Days older than that are removed at each month end and counted in <b>Non Consumable Days</b>. Before 2026 nothing expires.
         </div>
         <div class="tbl-wrap">
           <table>
@@ -1023,7 +1023,8 @@ tbody tr:hover td{background:var(--bg3)}
               <th title="Last Year Balance + YTD Entitlement">YTD Accrued</th>
               <th title="CAL + EL days taken in selected year">Taken</th>
               <th title="YTD Accrued − Taken">YTD Balance</th>
-              <th title="Accrued − Taken">Full Year Balance</th>
+              <th title="Accrued − Taken − days removed in the year">Full Year Balance</th>
+              <th title="Cumulative days removed by the 24-month rule since 1 Jan 2026, up to the selected date. Hover a value to see the details.">Non Consumable Days</th>
               <th style="width:52px"></th>
             </tr></thead>
             <tbody id="lv-tbody"></tbody>
@@ -2962,81 +2963,120 @@ function entitlementForYear(p, year){
 }
 
 // MAIN: cumulative leave calculation for a selected year
-// 2-year window rule (APM policy):
-//   At any point in time, you are only entitled to accruals from the last 2 calendar years.
-//   Example: on Dec 31 2026 → entitled to accruals from Jan 1 2025 to Dec 31 2026 only.
-//   Accruals from 2024 and older are forfeited.
-//
-// Balance formula:
-//   windowStart = selY - 1  (oldest year still valid)
-//   accrued_window = sum of accrued days in [windowStart, selY]
-//   taken_window   = sum of taken days (CAL+EL) in [windowStart, selY]
-//   balance        = max(0, accrued_window - taken_window)
-//
-// For the table columns:
-//   prevBalance = balance at end of (selY-1) = max(0, accrued[selY-2..selY-1] - taken[selY-2..selY-1])
-//   ytdAccrued  = accrued in selY only
-//   taken       = taken in selY only
-//   balance     = prevBalance + ytdAccrued - taken (floored at 0)
-//   expired     = accruals from years before windowStart (informational)
-//
+// RULES
+//   Before 1 Jan 2026: no leave expires. Balance = old balances (2019+2020) + all accruals - leave taken (floored at 0 each year end).
+//   From 1 Jan 2026 (APM policy): rolling 24 months, counted by month. At each month end, the accrual of the month 24 months back
+//   (and anything older) is removed if still unused. Leave taken uses the OLDEST days first.
+//   e.g. 31 Mar 2026 -> accruals Apr 2024 .. Mar 2026 ; 31 Dec 2026 -> accruals Jan 2025 .. Dec 2026.
+//   The first removal is on 31 Jan 2026: everything accrued before Feb 2024 (and the old 2019/2020 balances) is removed.
+// Days removed are reported as "Non Consumable Days" (cumulative since 1 Jan 2026).
+const LV_RULE_START=2026;
+function _lvDate(v){ if(!v) return null; if(v.toDate) return v.toDate(); return new Date((v+'').includes('T')?v:v+'T00:00:00'); }
+// Accrual credited for one month (same convention as calcAccruedInYear: hire month prorated by days, then full months at the seniority rate)
+function _lvAccMonth(p,y,m){
+  if(y<2021) return 0;
+  const h=_lvDate(p.hireDate); if(!h) return 0;
+  const ms=new Date(y,m,1), me=new Date(y,m+1,0);
+  if(h>me) return 0;
+  const ex=_lvDate(p.exitDate);
+  if(ex && ex<me) return 0;
+  const dim=me.getDate();
+  if(h>=ms) return leaveRate(seniorityYearsAt(p.hireDate,h))*((dim-h.getDate()+1)/dim);
+  return leaveRate(seniorityYearsAt(p.hireDate,ms));
+}
+function _lvTakenMap(uid){
+  const sh=SHIFTS[uid]||{}, o={};
+  for(const d in sh){ const v=sh[d]; if(v==='CAL'||v==='EL'){ const k=d.slice(0,7); o[k]=(o[k]||0)+1; } }
+  return o;
+}
+// Balance at the end of year Y-1 with NO expiry (valid for Y <= 2026)
+function _lvYearPrev(p,Y){
+  let bal=Math.max(0,(parseFloat(p.bal2019)||0)+(parseFloat(p.bal2020)||0));
+  for(let y=2021;y<Y;y++) bal=Math.max(0,bal+calcAccruedInYear(p,y)-calcTaken(p.uid,y));
+  return bal;
+}
+let _lvCache={};
+function _lvInvalidate(){ _lvCache={}; }
+// Month by month simulation from Jan 2026 (oldest days used first, 24-month expiry at each month end)
+function _lvSim(p,endYear){
+  const key=p.uid+'|'+endYear; if(_lvCache[key]) return _lvCache[key];
+  let rem=_lvYearPrev(p,LV_RULE_START);            // balance at 31 Dec 2025
+  const bk=[];                                       // buckets: unused days by month of accrual (oldest first)
+  for(let y=2025;y>=2021&&rem>1e-9;y--) for(let m=11;m>=0&&rem>1e-9;m--){
+    const a=_lvAccMonth(p,y,m); if(a<=0) continue;
+    const t=Math.min(a,rem); bk.push({idx:y*12+m,rem:t}); rem-=t;
+  }
+  if(rem>1e-9) bk.push({idx:-1,rem});                // old balances (2019/2020) and anything older
+  bk.sort((x,z)=>x.idx-z.idx);
+  const taken=_lvTakenMap(p.uid), states=[]; let cum=0;
+  for(let y=LV_RULE_START;y<=endYear;y++) for(let m=0;m<12;m++){
+    const idx=y*12+m;
+    const a=_lvAccMonth(p,y,m); if(a>0) bk.push({idx,rem:a});
+    let c=taken[y+'-'+String(m+1).padStart(2,'0')]||0;
+    for(const b of bk){ if(c<=1e-9) break; const u=Math.min(b.rem,c); b.rem-=u; c-=u; }
+    let removed=0, from=null, to=null, legacy=false;
+    for(let i=bk.length-1;i>=0;i--){
+      if(bk[i].idx<=idx-24){
+        if(bk[i].rem>1e-9){ removed+=bk[i].rem; if(bk[i].idx<0) legacy=true; else { if(from===null||bk[i].idx<from) from=bk[i].idx; if(to===null||bk[i].idx>to) to=bk[i].idx; } }
+        bk.splice(i,1);
+      }
+    }
+    cum+=removed;
+    states.push({idx,y,m,bal:bk.reduce((t,b)=>t+b.rem,0),removed,cum,from,to,legacy});
+  }
+  _lvCache[key]=states; return states;
+}
+const _LV_MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function _lvEventText(s){
+  const me=new Date(s.y,s.m+1,0);
+  const parts=[]; if(s.legacy) parts.push('old balances (2019/2020)');
+  if(s.from!==null){ const f=s.from, t=s.to; parts.push(f===t?`${_LV_MON[f%12]} ${Math.floor(f/12)}`:`${_LV_MON[f%12]} ${Math.floor(f/12)} – ${_LV_MON[t%12]} ${Math.floor(t/12)}`); }
+  return `${me.getDate()} ${_LV_MON[s.m]} ${s.y}: ${s.removed.toFixed(2)}d removed (${parts.join(' + ')||'—'})`;
+}
 function calcLeaveForYear(p, selectedYear){
   const selY = parseInt(selectedYear);
-
-  let h = p.hireDate;
-  if(!h) return {prevBalance:0, ytdAccrued:0, taken:0, balance:0, expired:0, prevYear: selY-1};
-  if(h && h.toDate) h = h.toDate(); else h = new Date((h+'').includes('T') ? h : h+'T00:00:00');
-  const startYear = Math.max(2021, h.getFullYear());
-
-  // Legacy carry-over balances for employees hired before 2021
-  // These are manually entered fields: p.bal2019, p.bal2020
-  // For 2021 view: prevBalance = bal2020 + bal2019 (pre-system baggage)
-  // For 2022 view: prevBalance = what they had at end of 2021 (2-year window: 2020+2021)
-  //   but 2020 is represented by bal2020 field, not shift data
-  const legacyBal2019 = parseFloat(p.bal2019)||0;
-  const legacyBal2020 = parseFloat(p.bal2020)||0;
-
-  // Build per-year accrual map (from 2021 onward — shift data exists)
-  const accrualByYear = {};
-  for(let y = startYear; y <= selY; y++){
-    accrualByYear[y] = calcAccruedInYear(p, y);
-  }
-
-  // ── Prev Balance: balance carried into selY ──
-  // For selY = 2021: prev balance = legacy bal2020 + bal2019 (no shift data before 2021)
-  // For selY = 2022: 2-year window is [2020,2021]
-  //   = legacyBal2020 (pre-system) + accrued2021 - taken2021, min 0
-  //   but legacy2020 already accounts for 2019+2020 net, so we treat it as the 2020 accrual bucket
-  // For selY >= 2023: 2-year window is fully within shift data [selY-2, selY-1]
-  let prevBalance = 0;
-  if(selY === 2021){
-    // No shift data before 2021 — use manually entered legacy balance
-    prevBalance = Math.max(0, legacyBal2020 + legacyBal2019);
-  } else if(selY === 2022){
-    // 2-year window ending at 2021: [2020, 2021]
-    // 2020 = legacy bal2020; 2021 = shift data
-    const acc2021 = accrualByYear[2021]||0;
-    const tak2021 = calcTaken(p.uid, 2021);
-    prevBalance = Math.max(0, legacyBal2020 + acc2021 - tak2021);
-  } else {
-    // selY >= 2023: fully in shift data
-    // 2-year window ending at selY-1: [selY-2, selY-1]
-    const prevWindowStart = selY - 2;
-    const prevAccrued = (accrualByYear[prevWindowStart]||0) + (accrualByYear[selY-1]||0);
-    const prevTaken   = calcTaken(p.uid, prevWindowStart) + calcTaken(p.uid, selY-1);
-    prevBalance = Math.max(0, prevAccrued - prevTaken);
-  }
-
-  // ── YTD accrued in selected year ──
-  const ytdAccrued = accrualByYear[selY]||0;
-
-  // ── Taken in selected year only ──
+  const empty={prevBalance:0, ytdAccrued:0, taken:0, balance:0, removedYTD:0, removedFull:0, removedCumYTD:0, removedCumFull:0, events:[], prevYear: selY-1};
+  if(!p.hireDate) return empty;
+  const today=new Date(); const curY=today.getFullYear();
+  const ref = selY===curY ? new Date(curY,today.getMonth(),today.getDate()) : new Date(selY,11,31);
+  const ytdAccrued = calcAccruedInYear(p, selY);
   const takenThisYear = calcTaken(p.uid, selY);
+  let prevBalance, removedYTD=0, removedFull=0, removedCumYTD=0, removedCumFull=0, events=[];
+  if(selY<=LV_RULE_START){
+    prevBalance=_lvYearPrev(p,selY);
+  } else {
+    const prevDec=_lvSim(p,Math.max(selY,curY+1)).find(s=>s.y===selY-1&&s.m===11);
+    prevBalance=prevDec?prevDec.bal:0;
+  }
+  if(selY>=LV_RULE_START){
+    const sim=_lvSim(p,Math.max(selY,curY+1));
+    const before=sim.filter(s=>s.y<selY); const prevCum=before.length?before[before.length-1].cum:0;
+    const inYear=sim.filter(s=>s.y===selY);
+    removedFull=inYear.reduce((t,s)=>t+s.removed,0);
+    removedCumFull=prevCum+removedFull;
+    const done=inYear.filter(s=>new Date(s.y,s.m+1,0)<=ref);
+    removedYTD=done.reduce((t,s)=>t+s.removed,0);
+    removedCumYTD=prevCum+removedYTD;
+    events=sim.filter(s=>s.removed>0.005&&new Date(s.y,s.m+1,0)<=ref);
+  }
+  const balance = Math.max(0, prevBalance + ytdAccrued - takenThisYear - removedYTD);
+  return { prevBalance, ytdAccrued, taken: takenThisYear, balance, removedYTD, removedFull, removedCumYTD, removedCumFull, events, prevYear: selY-1 };
+}
 
-  // ── Final balance = prev + ytd - taken this year (min 0) ──
-  const balance = Math.max(0, prevBalance + ytdAccrued - takenThisYear);
-
-  return { prevBalance, ytdAccrued, taken: takenThisYear, balance, prevYear: selY-1 };
+// Leave days that will be removed within the next month (shown in the notification banner)
+function _leaveExpiryAlerts(p){
+  const out=[]; if(!p.hireDate||!p.uid) return out;
+  const today=new Date(); today.setHours(0,0,0,0);
+  const limit=new Date(today); limit.setMonth(limit.getMonth()+1);
+  const name=`${p.firstName||''} ${p.lastName||''}`.trim();
+  _lvSim(p,today.getFullYear()+1).forEach(s=>{
+    const E=new Date(s.y,s.m+1,0);
+    if(E>=today && E<=limit && s.removed>0.005){
+      out.push({id:`lvexp_${p.uid}_${s.y}-${s.m+1}`,type:'warn',name,uid:p.uid,
+        msg:`${s.removed.toFixed(2)} leave day${s.removed.toFixed(2)==='1.00'?'':'s'} will be removed on ${fmtDate(E.getFullYear()+'-'+String(E.getMonth()+1).padStart(2,'0')+'-'+String(E.getDate()).padStart(2,'0'))} (24-month rule) — to be used before then`});
+    }
+  });
+  return out;
 }
 
 // Is an employee active during a given year?
@@ -4916,6 +4956,7 @@ function renderLeaves(){
   const q = (document.getElementById('lv-search').value||'').toLowerCase();
   const stFilter = (document.getElementById('lv-status')||{}).value||'all';
   const tbody = document.getElementById('lv-tbody');
+  _lvInvalidate();
 
   // Show all employees who were active during the selected year
   let list = PLANNERS.filter(p => wasActiveInYear(p, y));
@@ -4941,7 +4982,7 @@ function renderLeaves(){
   if(thPrev) thPrev.textContent = `Balance from ${parseInt(y)-1}`;
 
   if(!list.length){
-    tbody.innerHTML=`<tr><td colspan="12" style="text-align:center;color:var(--text3);padding:24px">No employees found for the selected year / filter.</td></tr>`;
+    tbody.innerHTML=`<tr><td colspan="14" style="text-align:center;color:var(--text3);padding:24px">No employees found for the selected year / filter.</td></tr>`;
     return;
   }
 
@@ -4956,9 +4997,10 @@ function renderLeaves(){
     // YTD Accrued   = Last Year Balance + YTD Entitlement
     const ytdAccrued = Math.round((lv.prevBalance + ytdEntit) * 100) / 100;
     // YTD Balance   = YTD Accrued − Taken
-    const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken) * 100) / 100);
-    // Full Year Balance = Accrued − Taken
-    const fullBal    = Math.max(0, Math.round((accrued - lv.taken) * 100) / 100);
+    const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken - lv.removedYTD) * 100) / 100);
+    // Full Year Balance = Accrued − Taken − days removed by the 24-month rule
+    const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedFull) * 100) / 100);
+    const ncTip = parseInt(y)<LV_RULE_START ? 'The 24-month rule starts on 1 Jan 2026' : (lv.events.length ? lv.events.map(_lvEventText).join('\n') : 'No days removed yet');
 
     const ytdBalColor  = ytdBal<=0  ? 'var(--red)' : ytdBal<3  ? 'var(--amber)' : 'var(--accent)';
     const fullBalColor = fullBal<=0 ? 'var(--red)' : fullBal<3 ? 'var(--amber)' : '#1D4ED8';
@@ -4977,6 +5019,7 @@ function renderLeaves(){
       <td style="color:var(--text2)">${lv.taken}d</td>
       <td style="font-weight:700;color:${ytdBalColor}">${ytdBal.toFixed(2)}d</td>
       <td style="font-weight:700;color:${fullBalColor}">${fullBal.toFixed(2)}d</td>
+      <td title="${ncTip.replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" style="font-weight:700;color:${lv.removedCumYTD>0.005?'var(--red)':'var(--text3)'};cursor:help">${parseInt(y)<LV_RULE_START?'—':lv.removedCumYTD.toFixed(2)+'d'}</td>
       <td style="text-align:center;padding:2px 4px">
         <button class="btn sm" title="${hasEmail?'Send leave balance email to '+p.email:'No email address on file'}"
           style="${hasEmail?'':'opacity:.35;cursor:not-allowed'}"
@@ -4992,12 +5035,13 @@ function sendLeaveEmail(uid, year){
   if(!p||!p.email) return;
   const y = year||document.getElementById('lv-year').value||'2026';
   const entit = entitlementForYear(p, y);
+  _lvInvalidate();
   const lv = calcLeaveForYear(p, y);
   const ytdEntit   = calcYTDEntitlement(p, y);
   const accrued    = Math.round((lv.prevBalance + entit)*100)/100;
   const ytdAccrued = Math.round((lv.prevBalance + ytdEntit)*100)/100;
-  const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken)*100)/100);
-  const fullBal    = Math.max(0, Math.round((accrued - lv.taken)*100)/100);
+  const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken - lv.removedYTD)*100)/100);
+  const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedFull)*100)/100);
   const name = (p.firstName||'')+' '+(p.lastName||'');
   const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'long',year:'numeric'});
   const prevYear = parseInt(y)-1;
@@ -5021,6 +5065,7 @@ ${sep}
   Accrued (Balance + Entit.)   ${accrued.toFixed(2)} days
   YTD Accrued                  ${ytdAccrued.toFixed(2)} days
   Taken (CAL + EL)             ${lv.taken} days
+  Non Consumable (removed)     ${(parseInt(y)<LV_RULE_START?0:lv.removedCumYTD).toFixed(2)} days
 ${sep}
   ► YTD Balance                ${ytdBal.toFixed(2)} days
   ► Full Year Balance          ${fullBal.toFixed(2)} days
@@ -10544,9 +10589,11 @@ function renderContractAlerts(){
   const container=document.getElementById('contract-alerts-container');
   if(!container) return;
   const all=[];
+  _lvInvalidate();
   PLANNERS.forEach(p=>{
     if(p.status==='terminated'||p.status==='resigned') return;
     _contractAlertsForEmployee(p).forEach(a=>all.push(a));
+    _leaveExpiryAlerts(p).forEach(a=>{ if(!_dismissedAlerts.has(a.id)) all.push(a); });
   });
   if(!all.length){ container.innerHTML=''; return; }
   container.innerHTML=all.map(a=>`
