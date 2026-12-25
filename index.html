@@ -2890,6 +2890,7 @@ function seniorityYearsAt(hireDate, refDate){
 function calcYTDEntitlement(p, year, refDateOverride){
   const y = parseInt(year);
   const today = new Date();
+  if(!(refDateOverride instanceof Date) && y > today.getFullYear()) return 0;   // year not started yet: nothing earned year-to-date
   const refDate = refDateOverride instanceof Date ? refDateOverride : (today.getFullYear()===y ? today : new Date(y,11,31));
   let h = p.hireDate;
   if(!h) return 0;
@@ -3063,7 +3064,7 @@ function calcLeaveForYear(p, selectedYear){
   const empty={prevBalance:0, ytdAccrued:0, taken:0, balance:0, removedYTD:0, removedFull:0, removedCumYTD:0, removedCumFull:0, events:[], prevYear: selY-1};
   if(!p.hireDate) return empty;
   const today=new Date(); const curY=today.getFullYear();
-  const ref = selY===curY ? new Date(curY,today.getMonth(),today.getDate()) : new Date(selY,11,31);
+  const ref = selY===curY ? new Date(curY,today.getMonth(),today.getDate()) : (selY>curY ? new Date(curY,today.getMonth(),today.getDate()) : new Date(selY,11,31));
   const ytdAccrued = calcAccruedInYear(p, selY);
   const takenThisYear = calcTaken(p.uid, selY);
   let prevBalance, removedYTD=0, removedFull=0, removedCumYTD=0, removedCumFull=0, events=[];
