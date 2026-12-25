@@ -3024,32 +3024,30 @@ function _lvYearPrev(p,Y){
 }
 let _lvCache={};
 function _lvInvalidate(){ _lvCache={}; }
-// Month by month simulation from Jan 2026 (oldest days used first, 24-month expiry at each month end)
+// Month by month from Jan 2026 (24-month rule, balance based):
+//  balance = previous balance + month accrual - leave taken in the month (taken comes off the total balance, old or new).
+//  At each month end the balance is compared with the accruals still inside the 24-month window (that month and the 23 before).
+//  Anything above that is removed and labelled with the month that falls out of the window (first removal, 31 Jan 2026: everything older).
 function _lvSim(p,endYear){
   const key=p.uid+'|'+endYear; if(_lvCache[key]) return _lvCache[key];
-  let rem=_lvYearPrev(p,LV_RULE_START);            // balance at 31 Dec 2025
-  const bk=[];                                       // buckets: unused days by month of accrual (oldest first)
-  for(let y=2025;y>=2021&&rem>1e-9;y--) for(let m=11;m>=0&&rem>1e-9;m--){
-    const a=_lvAccMonth(p,y,m); if(a<=0) continue;
-    const t=Math.min(a,rem); bk.push({idx:y*12+m,rem:t}); rem-=t;
-  }
-  if(rem>1e-9) bk.push({idx:-1,rem});                // old balances (2019/2020) and anything older
-  bk.sort((x,z)=>x.idx-z.idx);
+  let bal=_lvYearPrev(p,LV_RULE_START);              // balance at 31 Dec 2025 (nothing expires before 2026)
+  const hasLegacy=((parseFloat(p.bal2019)||0)+(parseFloat(p.bal2020)||0))>0;
   const taken=_lvTakenMap(p.uid), states=[]; let cum=0;
+  const accAt=i=>_lvAccMonth(p,Math.floor(i/12),i%12);
+  let firstAcc=null; for(let i=2021*12;i<LV_RULE_START*12;i++){ if(accAt(i)>0){ firstAcc=i; break; } }
   for(let y=LV_RULE_START;y<=endYear;y++) for(let m=0;m<12;m++){
     const idx=y*12+m;
-    const a=_lvAccMonth(p,y,m); if(a>0) bk.push({idx,rem:a});
-    let c=taken[y+'-'+String(m+1).padStart(2,'0')]||0;
-    for(const b of bk){ if(c<=1e-9) break; const u=Math.min(b.rem,c); b.rem-=u; c-=u; }
-    let removed=0, from=null, to=null, legacy=false;
-    for(let i=bk.length-1;i>=0;i--){
-      if(bk[i].idx<=idx-24){
-        if(bk[i].rem>1e-9){ removed+=bk[i].rem; if(bk[i].idx<0) legacy=true; else { if(from===null||bk[i].idx<from) from=bk[i].idx; if(to===null||bk[i].idx>to) to=bk[i].idx; } }
-        bk.splice(i,1);
-      }
+    bal+=accAt(idx);
+    bal=Math.max(0,bal-(taken[y+'-'+String(m+1).padStart(2,'0')]||0));
+    let W=0; for(let i=idx-23;i<=idx;i++) W+=accAt(i);
+    const removed=Math.max(0,bal-W);
+    bal-=removed; cum+=removed;
+    let from=null,to=null,legacy=false;
+    if(removed>1e-9){
+      if(y===LV_RULE_START&&m===0){ legacy=hasLegacy; if(firstAcc!==null&&firstAcc<=idx-24){ from=firstAcc; to=idx-24; } }
+      else { from=to=idx-24; }
     }
-    cum+=removed;
-    states.push({idx,y,m,bal:bk.reduce((t,b)=>t+b.rem,0),removed,cum,from,to,legacy});
+    states.push({idx,y,m,bal,removed,cum,from,to,legacy});
   }
   _lvCache[key]=states; return states;
 }
@@ -4553,12 +4551,56 @@ async function covPatApply(){
 const TEAMS_COLOR = {Off:'1. White',M:'2. Blue',A:'3. Green',N:'8. DarkBlue',ADM:'4. Purple',SL:'6. Yellow',CP:'12. DarkYellow',PAL:'5. Pink',CAL:'11. DarkPink',PH:'9. DarkGreen',BT:'7. Gray'};
 const TEAMS_TIME = {M:['06:30','14:30',0],A:['14:30','22:30',0],N:['22:30','06:30',1],ADM:['08:30','17:00',0]};
 function _tDate(d){ return `${d.getMonth()+1}/${d.getDate()}/${d.getFullYear()}`; }
+// ── Export chooser: pick the people and the months to export ──
+const _MN=['January','February','March','April','May','June','July','August','September','October','November','December'];
 function exportCoverageTeams(){
   if(typeof XLSX==='undefined'){ toast('Excel library not loaded','err'); return; }
+  let m=document.getElementById('modal-covexp');
+  if(!m){ m=document.createElement('div'); m.className='mbg'; m.id='modal-covexp'; document.body.appendChild(m); m.addEventListener('mousedown',e=>{ if(e.target===m) closeModal('modal-covexp'); }); }
+  const months=_covWindow(), people=_covPlanners();
+  const curKey=document.getElementById('c-month')?.value||'';
+  m.innerHTML=`<div class="modal" style="max-width:560px;width:96%">
+    <h3 style="margin:0 0 4px">Export Teams file</h3>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:10px">Choose who and which months to include.</div>
+    <div style="font-weight:700;font-size:12px;margin:6px 0 4px">Months
+      <a href="#" onclick="_covExpAll('cx-m',true);return false" style="font-weight:500;margin-left:8px">all</a>
+      <a href="#" onclick="_covExpAll('cx-m',false);return false" style="font-weight:500;margin-left:6px">none</a></div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:3px 10px;font-size:12px;margin-bottom:10px">
+      ${months.map(x=>`<label><input type="checkbox" class="cx-m" value="${x.key}" ${(curKey?x.key===curKey:true)?'checked':''}> ${_MN[x.m].slice(0,3)} ${x.y}</label>`).join('')}
+    </div>
+    <div style="font-weight:700;font-size:12px;margin:6px 0 4px">People <span id="cx-count" style="font-weight:500;color:var(--text3)"></span>
+      <a href="#" onclick="_covExpAll('cx-p',true);return false" style="font-weight:500;margin-left:8px">all</a>
+      <a href="#" onclick="_covExpAll('cx-p',false);return false" style="font-weight:500;margin-left:6px">none</a></div>
+    <input type="text" id="cx-search" placeholder="Search…" oninput="_covExpFilter()" style="width:100%;margin-bottom:6px">
+    <div id="cx-list" style="max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px">
+      ${people.map(p=>{const n=`${p.firstName||''} ${p.lastName||''}`.trim();return `<label style="display:block;padding:2px 0" data-n="${(n+' '+(p.uid||'')).toLowerCase()}"><input type="checkbox" class="cx-p" value="${p.uid}" checked onchange="_covExpFilter()"> ${n} <span style="color:var(--text3)">${p.uid||''}</span></label>`;}).join('')}
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+      <button class="btn sm" onclick="closeModal('modal-covexp')">Cancel</button>
+      <button class="btn primary sm" onclick="_covExpRun()">↓ Export</button>
+    </div></div>`;
+  openModal('modal-covexp'); _covExpFilter();
+}
+function _covExpAll(cls,on){ document.querySelectorAll('.'+cls).forEach(c=>{ if(c.closest('label')?.style.display==='none') return; c.checked=on; }); _covExpFilter(); }
+function _covExpFilter(){
+  const q=(document.getElementById('cx-search')?.value||'').toLowerCase();
+  document.querySelectorAll('#cx-list label').forEach(l=>{ l.style.display=(!q||l.dataset.n.includes(q))?'block':'none'; });
+  const n=document.querySelectorAll('.cx-p:checked').length, t=document.querySelectorAll('.cx-p').length;
+  const c=document.getElementById('cx-count'); if(c) c.textContent=`(${n} of ${t} selected)`;
+}
+function _covExpRun(){
+  const uids=new Set([...document.querySelectorAll('.cx-p:checked')].map(c=>c.value));
+  const mk=new Set([...document.querySelectorAll('.cx-m:checked')].map(c=>c.value));
+  if(!uids.size){ toast('Select at least one person','warn'); return; }
+  if(!mk.size){ toast('Select at least one month','warn'); return; }
+  closeModal('modal-covexp');
+  _covDoExport(uids,mk);
+}
+function _covDoExport(selUids,selMonths){
   const today=todayCalendarDate();
-  const months=_covWindow();
+  const months=_covWindow().filter(x=>selMonths.has(x.key));
   const first=new Date(months[0].y,months[0].m,1), last=new Date(months[months.length-1].y,months[months.length-1].m+1,0);
-  const planners=_covPlanners();
+  const planners=_covPlanners().filter(p=>selUids.has(p.uid));
   const rows=[['Member','Work Email','Group','Start Date','Start Time','End Date','End Time','Theme Color','Custom Label','Unpaid Break (minutes)','Notes','Shared']];
   let people=0;
   planners.forEach(p=>{
@@ -4572,7 +4614,8 @@ function exportCoverageTeams(){
     let any=false;
     for(let d=new Date(first); d<=last; d.setDate(d.getDate()+1)){
       if((exitD&&d>exitD)||(hireD&&d<hireD)) continue;
-      const ds=dateKey(d); const code=_covEff(p,ds,today).code;
+      const ds=dateKey(d); if(!selMonths.has(ds.slice(0,7))) continue;
+      const code=_covEff(p,ds,today).code;
       if(!code) continue;
       const parts=code.split('/'), base=parts[0], mods=parts.slice(1);
       const t=TEAMS_TIME[base]||['06:30','14:30',0];
