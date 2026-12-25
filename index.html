@@ -1188,6 +1188,7 @@ tbody tr:hover td{background:var(--bg3)}
               <option value="offdeficit">OFF Balance Deficit</option>
               <option value="admph">ADM on Public Holiday</option>
               <option value="leaveph">CAL / EL on Public Holiday</option>
+              <option value="phnoh">PH on a Non-Public Holiday</option>
             </select>
             <input type="text" id="alerts-search" placeholder="Search employee…" oninput="renderAlerts()" style="width:160px">
             <button class="btn sm" onclick="renderAlerts()">↻ Refresh</button>
@@ -8509,6 +8510,20 @@ function renderAlerts(){
       });
     }
 
+    // ── PH code entered on a day that is NOT a declared public holiday ──
+    if(typeFilter==='all'||typeFilter==='phnoh'){
+      const _ph3=Object.assign({},_phMap,(typeof rosterYear!=='undefined'&&rosterYear==year)?HOLIDAYS:{});
+      Object.keys(sh).filter(dk=>dk.startsWith(year+'-')&&!_ph3[dk]&&String(sh[dk]).split('/')[0].toUpperCase()==='PH').sort().forEach(dk=>{
+        allAlerts.push({
+          type:'phnoh', severity:'error',
+          uid:p.uid, name,
+          title:`PH on a non-public holiday — ${dk}`,
+          detail:`No public holiday is declared on this date · rostered code: ${sh[dk]}`,
+          action:''
+        });
+      });
+    }
+
     // ── OFF cycle violations ──
     if(typeFilter==='all'||typeFilter==='off'){
       const yearDates=Object.keys(sh).filter(dk=>dk.startsWith(year+'-')).sort();
@@ -8608,6 +8623,7 @@ function renderAlerts(){
   const offDefCount=allAlerts.filter(a=>a.type==='offdeficit').length;
   const admPhCount=allAlerts.filter(a=>a.type==='admph').length;
   const leavePhCount=allAlerts.filter(a=>a.type==='leaveph').length;
+  const phNoHCount=allAlerts.filter(a=>a.type==='phnoh').length;
   if(summaryBar) summaryBar.innerHTML=allAlerts.length===0
     ?`<span style="color:#166534;font-weight:600">✓ No alerts for ${year}</span>`
     :`<strong style="color:#C8303A">${allAlerts.length} alert(s)</strong> in ${year} &nbsp;·&nbsp; `+
@@ -8615,6 +8631,7 @@ function renderAlerts(){
      (offCount?`<span style="color:#C8303A">✗ ${offCount} OFF violations</span> &nbsp;·&nbsp; `:'')+
      (cpCount?`<span style="color:#C8303A">✗ ${cpCount} CP deficit</span> &nbsp;·&nbsp; `:'')+
      (admPhCount?`<span style="color:#C8303A">✗ ${admPhCount} ADM on public holiday</span> &nbsp;·&nbsp; `:'')+
+     (phNoHCount?`<span style="color:#C8303A">✗ ${phNoHCount} PH on non-public holiday</span> &nbsp;·&nbsp; `:'')+
      (leavePhCount?`<span style="color:#C8303A">✗ ${leavePhCount} CAL/EL on public holiday</span> &nbsp;·&nbsp; `:'')+
      (offDefCount?`<span style="color:#92400E">● ${offDefCount} OFF imbalance</span>`:'');
 
@@ -8634,7 +8651,7 @@ function renderAlerts(){
     byEmp[a.uid].items.push(a);
   });
 
-  const typeColors={admph:{bg:'#FEE2E2',border:'#B91C1C',icon:'🚩',label:'ADM on PH'},leaveph:{bg:'#FFEDD5',border:'#C2410C',icon:'🏖',label:'CAL/EL on PH'},sl:{bg:'#FEF3C7',border:'#F59E0B',icon:'⚠',label:'SL Decision'},off:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'OFF Cycle'},cp:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'CP Deficit'},offdeficit:{bg:'#FFF7ED',border:'#F97316',icon:'▲',label:'OFF Imbalance'}};
+  const typeColors={admph:{bg:'#FEE2E2',border:'#B91C1C',icon:'🚩',label:'ADM on PH'},phnoh:{bg:'#FEF9C3',border:'#A16207',icon:'📅',label:'PH on normal day'},leaveph:{bg:'#FFEDD5',border:'#C2410C',icon:'🏖',label:'CAL/EL on PH'},sl:{bg:'#FEF3C7',border:'#F59E0B',icon:'⚠',label:'SL Decision'},off:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'OFF Cycle'},cp:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'CP Deficit'},offdeficit:{bg:'#FFF7ED',border:'#F97316',icon:'▲',label:'OFF Imbalance'}};
 
   body.innerHTML=Object.values(byEmp).map(emp=>`
     <div style="margin-bottom:14px;border:1px solid var(--border);border-radius:10px;overflow:hidden">
