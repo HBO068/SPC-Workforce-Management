@@ -481,7 +481,7 @@ tbody tr:hover td{background:var(--bg3)}
   </div>
 
   <!-- CONTRACT ALERTS BANNER -->
-  <div id="contract-alerts-container" class="contract-alerts" style="flex-shrink:0"></div>
+  <div id="contract-alerts-container" class="contract-alerts" style="flex-shrink:0;max-height:22vh;overflow-y:auto"></div>
 
   <div class="shell">
     <!-- SIDEBAR -->
@@ -2860,8 +2860,6 @@ function calcYTDEntitlement(p, year, refDateOverride){
   const effectiveStart = h > startOfYear ? h : startOfYear;
   const effectiveEnd = (exitD && exitD < refDate) ? exitD : refDate;
   if(effectiveStart > effectiveEnd) return 0;
-  const sen = seniorityYearsAt(p.hireDate, new Date(y,0,1));
-  const rate = leaveRate(sen);
   let total = 0;
   let cursor = new Date(effectiveStart);
   const endM = effectiveEnd.getMonth() + (effectiveEnd.getFullYear()-y)*12;
@@ -2872,6 +2870,7 @@ function calcYTDEntitlement(p, year, refDateOverride){
     const daysInMonth = new Date(yr, mo+1, 0).getDate();
     const monthStart = new Date(yr, mo, 1);
     const monthEnd   = new Date(yr, mo, daysInMonth);
+    const rate = leaveRate(seniorityYearsAt(p.hireDate, monthStart));   // rate follows seniority month by month
     const segStart = cursor > monthStart ? cursor : monthStart;
     const segEnd   = effectiveEnd < monthEnd ? effectiveEnd : monthEnd;
     const daysInSeg = Math.round((segEnd - segStart)/(1000*86400)) + 1;
@@ -3067,6 +3066,8 @@ function calcLeaveForYear(p, selectedYear){
 function _leaveExpiryAlerts(p){
   const out=[]; if(!p.hireDate||!p.uid) return out;
   const today=new Date(); today.setHours(0,0,0,0);
+  if(p.status==='resigned'||p.status==='terminated'||p.status==='other') return out;   // left or moved outside SPC
+  const _ex=_lvDate(p.exitDate); if(_ex && _ex<=today) return out;
   const limit=new Date(today); limit.setMonth(limit.getMonth()+1);
   const name=`${p.firstName||''} ${p.lastName||''}`.trim();
   _lvSim(p,today.getFullYear()+1).forEach(s=>{
