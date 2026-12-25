@@ -542,6 +542,10 @@ tbody tr:hover td{background:var(--bg3)}
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           Holiday Working Hours
         </div>
+        <div class="sb-item" id="nav-wdanalysis" onclick="showPage('wdanalysis')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          Working Day Analysis
+        </div>
         <div class="sb-item" id="nav-payroll" onclick="showPage('payroll');renderPayroll()">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
           Payroll
@@ -1090,6 +1094,40 @@ tbody tr:hover td{background:var(--bg3)}
           <table id="wh-table" style="min-width:1200px;border-collapse:collapse;font-size:12px">
             <thead id="wh-thead"></thead>
             <tbody id="wh-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ══ WORKING DAY ANALYSIS PAGE ══ -->
+      <div class="page" id="page-wdanalysis">
+        <div class="page-hdr">
+          <h2>Working Day Analysis</h2>
+          <div class="filter-bar">
+            <select id="wda-year" onchange="renderWDA()"></select>
+            <select id="wda-view" onchange="renderWDA()">
+              <option value="year">Yearly view</option>
+              <option value="month">Monthly breakdown</option>
+            </select>
+            <select id="wda-month" onchange="renderWDA()" style="display:none">
+              <option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option>
+              <option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option>
+              <option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option>
+            </select>
+            <input type="text" id="wda-search" placeholder="Search employee…" oninput="renderWDA()" style="width:160px">
+            <button class="btn sm" onclick="exportWDA()">Export CSV</button>
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--text3);margin:0 0 10px 2px">
+          Number of days each employee worked per shift type. Shifts with a suffix (e.g. M/H, M/L) count under their base shift.
+          <b>Total working days</b> = Morning + Afternoon + Night + ADM. Off and CP are shown separately.
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr>
+              <th>Name</th><th>UID</th><th>Position</th>
+              <th>ADM</th><th>Morning</th><th>Afternoon</th><th>Night</th><th>Off</th><th>CP</th><th>Total Working Days</th>
+            </tr></thead>
+            <tbody id="wda-tbody"></tbody>
           </table>
         </div>
       </div>
@@ -2766,6 +2804,7 @@ function showPage(id){
   if(id==='settings') switchSettingsTab(_currentSettingsTab||'year');
   if(id==='turnaround'){ _initTTYear(); loadFTEData().then(()=>switchTTTab(currentTTTab||'turnaround')); }
   if(id==='leaves') renderLeaves();
+  if(id==='wdanalysis') renderWDA();
   if(id==='distribution') renderFTEDistribution();
   if(id==='hiring') renderHiring();
   if(id==='workload') renderWorkload();
@@ -2946,19 +2985,8 @@ function entitlementForYear(p, year){
   if(y < today.getFullYear()){
     return Math.round(calcAccruedInYear(p, y)*100)/100;
   }
-  // Current year — project to end of year (or exit date) using day-fraction proration
-  let h = p.hireDate;
-  if(!h) return fullYear;
-  if(h.toDate) h = h.toDate(); else h = new Date((h+'').includes('T')?h:h+'T00:00:00');
-  const startOfYear = new Date(y,0,1);
-  const endOfYear = new Date(y,11,31);
-  const exitD = p.exitDate ? (p.exitDate.toDate?p.exitDate.toDate():new Date((p.exitDate+'').includes('T')?p.exitDate:p.exitDate+'T00:00:00')) : null;
-  const effectiveEnd = (exitD && exitD < endOfYear) ? exitD : endOfYear;
-  const effectiveStart = h > startOfYear ? h : startOfYear;
-  if(effectiveStart > effectiveEnd) return 0;
-  const totalDays = (effectiveEnd - effectiveStart)/(1000*86400)+1;
-  const totalYearDays = (endOfYear - startOfYear)/(1000*86400)+1;
-  return Math.round(fullYear*(totalDays/totalYearDays)*100)/100;
+  // Current year — full-year figure built month by month (same method as YTD), so the two match once the year's months have started
+  return calcYTDEntitlement(p, y, new Date(y,11,31));
 }
 
 // MAIN: cumulative leave calculation for a selected year
@@ -7668,6 +7696,63 @@ function renderPayroll(){
   }
 })();
 
+// ══════════════════════════════════════
+// WORKING DAY ANALYSIS (shift counts per employee)
+// ══════════════════════════════════════
+(function initWDAYear(){
+  const sel=document.getElementById('wda-year'); if(!sel) return;
+  const cur=new Date().getFullYear();
+  for(let y=cur;y>=2021;y--){ const o=document.createElement('option'); o.value=y; o.textContent=y; sel.appendChild(o); }
+})();
+function _wdaRows(){
+  const year=parseInt(document.getElementById('wda-year')?.value||new Date().getFullYear());
+  const view=document.getElementById('wda-view')?.value||'year';
+  const mon=parseInt(document.getElementById('wda-month')?.value||1);
+  const q=(document.getElementById('wda-search')?.value||'').toLowerCase();
+  const prefix=view==='month'? `${year}-${String(mon).padStart(2,'0')}-` : `${year}-`;
+  const rows=[];
+  PLANNERS.forEach(p=>{
+    if(!activeInYear(p,year)) return;
+    const name=`${p.firstName||''} ${p.lastName||''}`.trim();
+    if(q && !(name.toLowerCase().includes(q)||(p.uid||'').toLowerCase().includes(q))) return;
+    const c={ADM:0,M:0,A:0,N:0,Off:0,CP:0};
+    const sh=SHIFTS[p.uid]||{};
+    for(const d in sh){
+      if(!d.startsWith(prefix)) continue;
+      const b=(sh[d]||'').split('/')[0];
+      if(b in c) c[b]++;
+    }
+    c.total=c.M+c.A+c.N+c.ADM;
+    rows.push({p,name,c});
+  });
+  rows.sort((a,b)=>a.name.localeCompare(b.name));
+  return rows;
+}
+function renderWDA(){
+  const tb=document.getElementById('wda-tbody'); if(!tb) return;
+  const view=document.getElementById('wda-view')?.value||'year';
+  const ms=document.getElementById('wda-month'); if(ms) ms.style.display=view==='month'?'':'none';
+  const rows=_wdaRows();
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="10" style="text-align:center;color:var(--text3);padding:24px">No employees found for this selection.</td></tr>'; return; }
+  const tot={ADM:0,M:0,A:0,N:0,Off:0,CP:0,total:0};
+  const cell=(v,b)=>`<td style="text-align:center;${b?'font-weight:700':''}${v===0?';color:var(--text3)':''}">${v}</td>`;
+  tb.innerHTML=rows.map(r=>{
+    for(const k in tot) tot[k]+=r.c[k];
+    return `<tr><td style="font-weight:600">${r.name}</td><td>${r.p.uid||''}</td><td>${posBadge(r.p.position)}</td>
+      ${cell(r.c.ADM)}${cell(r.c.M)}${cell(r.c.A)}${cell(r.c.N)}${cell(r.c.Off)}${cell(r.c.CP)}${cell(r.c.total,1)}</tr>`;
+  }).join('')+`<tr style="background:var(--surface2,#eef3f3);font-weight:700"><td colspan="3">Total (${rows.length} employees)</td>
+      ${cell(tot.ADM,1)}${cell(tot.M,1)}${cell(tot.A,1)}${cell(tot.N,1)}${cell(tot.Off,1)}${cell(tot.CP,1)}${cell(tot.total,1)}</tr>`;
+}
+function exportWDA(){
+  const rows=_wdaRows();
+  const view=document.getElementById('wda-view')?.value||'year';
+  const y=document.getElementById('wda-year').value, m=document.getElementById('wda-month').value;
+  let csv='Name,UID,Position,ADM,Morning,Afternoon,Night,Off,CP,Total Working Days\n';
+  rows.forEach(r=>{ csv+=[`"${r.name}"`,r.p.uid||'',`"${r.p.position||''}"`,r.c.ADM,r.c.M,r.c.A,r.c.N,r.c.Off,r.c.CP,r.c.total].join(',')+'\n'; });
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download=`Working_Day_Analysis_${y}${view==='month'?'_'+String(m).padStart(2,'0'):''}.csv`; a.click();
+}
+
 // ── Holiday Worked Hours calculator ───────────────────────────────────────────
 // Approach: iterate every PH date in the period. For each PH date, calculate
 // hours contributed by:
@@ -9140,6 +9225,7 @@ const AC_FEATURES=[
  ['slrecord','SL Record','Sick-leave decisions'],
  ['cpbalance','CP Balance','CP balance records'],
  ['workhours','Holiday Working Hours','Holiday hours and payroll inputs'],
+ ['wdanalysis','Working Day Analysis','Shift counts per employee'],
  ['payroll','Payroll','Payroll periods and exports'],
  ['organigram','Organigram','View structure (edit = reporting lines)'],
  ['hiring','Interviews & Hiring','Interviews, decisions, CDD management'],
@@ -9295,7 +9381,7 @@ service cloud.firestore {
 // NEXT-YEAR SETUP — year Y+1 appears everywhere from 1 December of year Y
 // ══════════════════════════════════════
 function _yMax(){ const t=new Date(); return t.getFullYear()+(t.getMonth()===11?1:0); }
-const _YEAR_SELECTS=['lv-year','set-year','wl-year','wl-entry-year','reg-year-fil','pay-year','wh-year','slr-year','cp-year','alerts-year','dq-year'];
+const _YEAR_SELECTS=['wda-year','lv-year','set-year','wl-year','wl-entry-year','reg-year-fil','pay-year','wh-year','slr-year','cp-year','alerts-year','dq-year'];
 function _yearsSync(){
   const ym=_yMax();
   _YEAR_SELECTS.forEach(id=>{
