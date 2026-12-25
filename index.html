@@ -3026,8 +3026,7 @@ let _lvCache={};
 function _lvInvalidate(){ _lvCache={}; }
 // Month by month from Jan 2026 (24-month rule, balance based):
 //  balance = previous balance + month accrual - leave taken in the month (taken comes off the total balance, old or new).
-//  At each month end the balance is compared with the accruals still inside the 24-month window (that month and the 23 before).
-//  Anything above that is removed and labelled with the month that falls out of the window (first removal, 31 Jan 2026: everything older).
+//  The check is made at each year end (31 Dec): balance compared with the accruals of the last 24 months. Anything above that is removed.
 function _lvSim(p,endYear){
   const key=p.uid+'|'+endYear; if(_lvCache[key]) return _lvCache[key];
   let bal=_lvYearPrev(p,LV_RULE_START);              // balance at 31 Dec 2025 (nothing expires before 2026)
@@ -3039,13 +3038,17 @@ function _lvSim(p,endYear){
     const idx=y*12+m;
     bal+=accAt(idx);
     bal=Math.max(0,bal-(taken[y+'-'+String(m+1).padStart(2,'0')]||0));
-    let W=0; for(let i=idx-23;i<=idx;i++) W+=accAt(i);
-    const removed=Math.max(0,bal-W);
-    bal-=removed; cum+=removed;
-    let from=null,to=null,legacy=false;
-    if(removed>1e-9){
-      if(y===LV_RULE_START&&m===0){ legacy=hasLegacy; if(firstAcc!==null&&firstAcc<=idx-24){ from=firstAcc; to=idx-24; } }
-      else { from=to=idx-24; }
+    // The 24-month check is made once a year, at 31 December: balance compared with the accruals of the last 24 months (Jan Y-1 to Dec Y)
+    let removed=0, from=null, to=null, legacy=false;
+    if(m===11){
+      let W=0; for(let i=idx-23;i<=idx;i++) W+=accAt(i);
+      removed=Math.max(0,bal-W);
+      bal-=removed; cum+=removed;
+      if(removed>1e-9){
+        to=(y-2)*12+11;
+        if(y===LV_RULE_START){ legacy=hasLegacy; from=(firstAcc!==null&&firstAcc<=to)?firstAcc:to-11; }
+        else from=to-11;
+      }
     }
     states.push({idx,y,m,bal,removed,cum,from,to,legacy});
   }
