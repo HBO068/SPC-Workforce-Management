@@ -5072,7 +5072,7 @@ function renderLeaves(){
     // YTD Balance   = YTD Accrued − Taken
     const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken - lv.removedYTD) * 100) / 100);
     // Full Year Balance = Accrued − Taken − days removed by the 24-month rule
-    const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedFull) * 100) / 100);
+    const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedYTD) * 100) / 100);
     const ncTip = parseInt(y)<LV_RULE_START ? 'The 24-month rule starts on 1 Jan 2026' : (lv.events.length ? lv.events.map(_lvEventText).join('\n') : 'No days removed yet');
 
     const ytdBalColor  = ytdBal<=0  ? 'var(--red)' : ytdBal<3  ? 'var(--amber)' : 'var(--accent)';
@@ -5114,7 +5114,7 @@ function sendLeaveEmail(uid, year){
   const accrued    = Math.round((lv.prevBalance + entit)*100)/100;
   const ytdAccrued = Math.round((lv.prevBalance + ytdEntit)*100)/100;
   const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken - lv.removedYTD)*100)/100);
-  const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedFull)*100)/100);
+  const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedYTD)*100)/100);
   const name = (p.firstName||'')+' '+(p.lastName||'');
   const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'long',year:'numeric'});
   const prevYear = parseInt(y)-1;
