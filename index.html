@@ -2898,14 +2898,15 @@ function fmtSeniority(hireDate, exitDate){
 //   e.g. viewing Dec 31 2026 → only Jan 2025–Dec 2026 accruals count; 2024 and older expire
 
 function leaveRate(sen){ return sen>=5 ? (22.5/12) : 1.75; }
-// Accrual of one full month (y, m 0-based). The month of the 5-year anniversary is split on a 30-day month:
-// days up to and including the anniversary day earn 1.75/30 each, the remaining days earn (22.5/12)/30 each.
+// Accrual of one full month (y, m 0-based). Each day is worth its monthly rate / 30 and the real days of the month are counted.
+// The month of the 5-year anniversary is split: days up to and including the anniversary day earn 1.75/30 each, the remaining
+// days of the month earn (22.5/12)/30 each. A month never earns more than the higher monthly rate.
 function _monthRate(p, y, m){
   let h=p.hireDate; if(!h) return 0;
   if(h.toDate) h=h.toDate(); else h=new Date((h+'').includes('T')?h:h+'T00:00:00');
   if(h.getFullYear()+5===y && h.getMonth()===m){
-    const oldDays=Math.min(h.getDate(),30), newDays=30-oldDays;
-    return (1.75*oldDays + (22.5/12)*newDays)/30;
+    const dim=new Date(y,m+1,0).getDate(), oldDays=Math.min(h.getDate(),dim), newDays=dim-oldDays;
+    return Math.min(22.5/12, (1.75*oldDays + (22.5/12)*newDays)/30);
   }
   return leaveRate(seniorityYearsAt(p.hireDate, new Date(y,m,1)));
 }
@@ -2957,7 +2958,7 @@ function calcYTDEntitlement(p, year, refDateOverride){
       total += rate;
     } else {
       // Hired mid-month — prorate by days actually worked in that partial month
-      total += rate * (daysInSeg / daysInMonth);
+      total += Math.min(rate, rate * daysInSeg / 30);   // days x (monthly rate / 30), never above one full month
     }
     cursor = new Date(yr, mo+1, 1);
   }
@@ -2987,7 +2988,7 @@ function calcAccruedInYear(p, year){
   const daysInMonth = new Date(cursor.getFullYear(),cursor.getMonth()+1,0).getDate();
   const daysLeft = daysInMonth - cursor.getDate() + 1;
   const sen0 = seniorityYearsAt(p.hireDate, cursor);
-  total += leaveRate(sen0) * (daysLeft/daysInMonth);
+  total += Math.min(leaveRate(sen0), leaveRate(sen0) * daysLeft / 30);   // days x (monthly rate / 30), never above one full month
   cursor = new Date(cursor.getFullYear(), cursor.getMonth()+1, 1);
   // Full months
   while(cursor <= effectiveEnd && cursor.getFullYear()===y){
@@ -3045,7 +3046,7 @@ function _lvAccMonth(p,y,m){
   const ex=_lvDate(p.exitDate);
   if(ex && ex<me) return 0;
   const dim=me.getDate();
-  if(h>=ms) return leaveRate(seniorityYearsAt(p.hireDate,h))*((dim-h.getDate()+1)/dim);
+  if(h>=ms){ const r0=leaveRate(seniorityYearsAt(p.hireDate,h)); return Math.min(r0, r0*(dim-h.getDate()+1)/30); }
   return _monthRate(p,y,m);
 }
 function _lvTakenMap(uid){
