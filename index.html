@@ -1153,10 +1153,33 @@ tbody tr:hover td{background:var(--bg3)}
             <input type="text" id="cp-search" placeholder="Search…" oninput="renderCPBalance()" style="width:140px">
           </div>
         </div>
-        <div style="font-size:11px;color:var(--text3);padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--border);flex-shrink:0">
+        <div style="display:flex;gap:4px;border-bottom:1px solid var(--border);padding:0 16px;flex-shrink:0">
+          <button class="htab active" id="cptab-bal" onclick="switchCPTab('bal')">Balances</button>
+          <button class="htab" id="cptab-rec" onclick="switchCPTab('rec')">Compensation Record</button>
+        </div>
+        <div id="cp-note" style="font-size:11px;color:var(--text3);padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--border);flex-shrink:0">
           <strong>/C</strong> = compensatory days earned by working extra (each /C modifier = +1 day) · <strong>CP Taken</strong> = compensatory days used · <strong>Balance</strong> = Opening + Earned − Taken · <strong>OFF Balance</strong>: floor(qualifying days ÷ 3) earned − OFF taken · <span style="color:#166534;font-weight:600">+N</span> = N unspent earned OFFs · <span style="color:#C8303A;font-weight:600">−N</span> = N more OFFs taken than earned · Row shows: qualifying / earned / taken
         </div>
-        <div class="tbl-wrap">
+        <div id="cp-rec-wrap" style="display:none;flex-direction:column;flex:1;min-height:0">
+          <div style="font-size:11px;color:var(--text3);padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--border);flex-shrink:0;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+            <span>Every day marked <strong>/C</strong> in the roster. Record the extra shift worked. When the day is a <strong>public holiday</strong>, decide whether the extra shift is counted in Holiday Working Hours.</span>
+            <select id="cr-filter" onchange="renderCompRecord()">
+              <option value="all">All /C days</option>
+              <option value="ph">Public holidays only</option>
+              <option value="pending">Pending decision</option>
+            </select>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr>
+                <th>Name</th><th>UID</th><th>Date</th><th>Roster code</th><th>Public holiday</th>
+                <th>Extra shift worked</th><th>Note</th><th>Decision</th><th title="Hours added to Holiday Working Hours because of the double shift">Hours added</th>
+              </tr></thead>
+              <tbody id="cr-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="tbl-wrap" id="cp-tblwrap">
           <table id="cp-table">
             <thead><tr>
               <th>Name</th>
@@ -1189,6 +1212,7 @@ tbody tr:hover td{background:var(--bg3)}
               <option value="admph">ADM on Public Holiday</option>
               <option value="leaveph">CAL / EL on Public Holiday</option>
               <option value="phnoh">PH on a Non-Public Holiday</option>
+              <option value="compph">Double Shift on Public Holiday (decision)</option>
             </select>
             <input type="text" id="alerts-search" placeholder="Search employee…" oninput="renderAlerts()" style="width:160px">
             <button class="btn sm" onclick="renderAlerts()">↻ Refresh</button>
@@ -1928,7 +1952,7 @@ document.getElementById('l-pass').addEventListener('keydown', e=>{ if(e.key==='E
 // LOAD
 // ══════════════════════════════════════
 async function loadAll(){
-  await Promise.all([loadAccess(), _dqLoad(), loadPlanners(), loadShifts(), loadHolidays(workingYear), loadLateHours(), loadWorkloadData(), loadSLDecisions(), loadPools(), loadAssignments()]);
+  await Promise.all([loadAccess(), _dqLoad(), loadPlanners(), loadShifts(), loadHolidays(workingYear), loadLateHours(), loadCompRecords(), loadWorkloadData(), loadSLDecisions(), loadPools(), loadAssignments()]);
   acApply();
   _yearsSync(); _nextYearInit();
   renderAll();
@@ -3021,8 +3045,8 @@ function _lvTakenMap(uid){
 }
 // Balance at the end of year Y-1 with NO expiry (valid for Y <= 2026)
 function _lvYearPrev(p,Y){
-  let bal=Math.max(0,(parseFloat(p.bal2019)||0)+(parseFloat(p.bal2020)||0));
-  for(let y=2021;y<Y;y++) bal=Math.max(0,bal+calcAccruedInYear(p,y)-calcTaken(p.uid,y));
+  let bal=(parseFloat(p.bal2019)||0)+(parseFloat(p.bal2020)||0);
+  for(let y=2021;y<Y;y++) bal=bal+calcAccruedInYear(p,y)-calcTaken(p.uid,y);   // a negative year-end balance is carried forward and repaid from the next entitlement
   return bal;
 }
 let _lvCache={};
@@ -3041,7 +3065,7 @@ function _lvSim(p,endYear){
   for(let y=LV_RULE_START;y<=endYear;y++) for(let m=0;m<12;m++){
     const idx=y*12+m;
     bal+=accAt(idx);
-    bal=Math.max(0,bal-(taken[y+'-'+String(m+1).padStart(2,'0')]||0));
+    bal=bal-(taken[y+'-'+String(m+1).padStart(2,'0')]||0);
     let W=0; for(let i=idx-23;i<=idx;i++) W+=accAt(i);
     const removed=Math.max(0,bal-W);
     bal-=removed; cum+=removed;
@@ -3087,7 +3111,7 @@ function calcLeaveForYear(p, selectedYear){
     removedCumYTD=prevCum+removedYTD;
     events=sim.filter(s=>s.removed>0.005&&new Date(s.y,s.m+1,0)<=ref);
   }
-  const balance = Math.max(0, prevBalance + ytdAccrued - takenThisYear - removedYTD);
+  const balance = prevBalance + ytdAccrued - takenThisYear - removedYTD;
   return { prevBalance, ytdAccrued, taken: takenThisYear, balance, removedYTD, removedFull, removedCumYTD, removedCumFull, events, prevYear: selY-1 };
 }
 
@@ -4062,6 +4086,15 @@ function cellPill(code, uid, ds){
       const paidLabel=dec===undefined?'⚠ No decision':dec.paid?'✓ Paid':'✗ Not Paid';
       titleAttr=` title="SL Occurrence #${myOcc.occ} of ${occs.length} in ${year} · ${myOcc.days.length} day(s) · ${paidLabel}"`;
     }
+  }
+  if(!titleAttr && mods.includes('C') && uid && ds){
+    const cr=(COMP_REC[uid]||{})[ds];
+    const decTxt=!cr||!cr.dec?'Pending':(cr.dec==='yes'?'To be Counted':'Not to be Counted');
+    const lines=['Compensation day (/C)'];
+    lines.push(cr&&cr.shift?`Extra shift worked: ${COMP_SHIFT_LBL[cr.shift]||cr.shift}`:'Extra shift not recorded yet (CP Balance › Compensation Record)');
+    if(cr&&cr.note) lines.push(`Note: ${cr.note}`);
+    if((_compPH(ds.substring(0,4))||{})[ds]) lines.push(`Public holiday · Decision: ${decTxt}`);
+    titleAttr=` title="${lines.join('&#10;').replace(/"/g,'&quot;')}"`;
   }
   return `<span class="sp ${baseCls}${modClass}"${titleAttr}>${label}</span>${badge}`;
 }
@@ -5072,9 +5105,9 @@ function renderLeaves(){
     // YTD Accrued   = Last Year Balance + YTD Entitlement
     const ytdAccrued = Math.round((lv.prevBalance + ytdEntit) * 100) / 100;
     // YTD Balance   = YTD Accrued − Taken
-    const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken - lv.removedYTD) * 100) / 100);
+    const ytdBal     = Math.round((ytdAccrued - lv.taken - lv.removedYTD) * 100) / 100;
     // Full Year Balance = Accrued − Taken − days removed by the 24-month rule
-    const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedYTD) * 100) / 100);
+    const fullBal    = Math.round((accrued - lv.taken - lv.removedYTD) * 100) / 100;
     const ncTip = parseInt(y)<LV_RULE_START ? 'The 24-month rule starts on 1 Jan 2026' : (lv.events.length ? lv.events.map(_lvEventText).join('\n') : 'No days removed yet');
 
     const ytdBalColor  = ytdBal<=0  ? 'var(--red)' : ytdBal<3  ? 'var(--amber)' : 'var(--accent)';
@@ -5115,8 +5148,8 @@ function sendLeaveEmail(uid, year){
   const ytdEntit   = calcYTDEntitlement(p, y);
   const accrued    = Math.round((lv.prevBalance + entit)*100)/100;
   const ytdAccrued = Math.round((lv.prevBalance + ytdEntit)*100)/100;
-  const ytdBal     = Math.max(0, Math.round((ytdAccrued - lv.taken - lv.removedYTD)*100)/100);
-  const fullBal    = Math.max(0, Math.round((accrued - lv.taken - lv.removedYTD)*100)/100);
+  const ytdBal     = Math.round((ytdAccrued - lv.taken - lv.removedYTD)*100)/100;
+  const fullBal    = Math.round((accrued - lv.taken - lv.removedYTD)*100)/100;
   const name = (p.firstName||'')+' '+(p.lastName||'');
   const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'long',year:'numeric'});
   const prevYear = parseInt(y)-1;
@@ -7670,7 +7703,7 @@ function exportPayrollExcel(){
   XLSX.writeFile(wb,'Payroll_'+(g.period==='year'?g.year:_payFmt(g.from)+'_to_'+_payFmt(g.to))+'.xlsx');
 }
 
-function renderPayroll(){
+function _renderPayrollCore(){
   const year=document.getElementById('pay-year')?.value||(new Date().getFullYear()+'');
   const period=document.getElementById('pay-period')?.value||'year';
   const month=document.getElementById('pay-month')?.value||'1';
@@ -7874,10 +7907,48 @@ function calcHolidayWorkedHours(uid, from, to){
     }
   }
 
-  return {phHours:totalHours, phDatesWorked, phWorkedNamesInRange};
+  // ── Double shifts on a public holiday that you decided "To be Counted" (CP Balance › Compensation Record) ──
+  const dbl={hours:0,items:[]};
+  const cr=COMP_REC[uid]||{};
+  Object.keys(cr).forEach(dk=>{
+    const r=cr[dk]; if(!r||r.dec!=='yes'||!r.shift) return;
+    const d=new Date(dk+'T00:00:00'); if(d<from||d>to) return;
+    if(!HOLIDAYS[dk]) return;
+    const h=compHours(r.shift); if(!h) return;
+    dbl.hours+=h; dbl.items.push({dk,shift:r.shift,h});
+    totalHours+=h;
+  });
+  return {phHours:totalHours, phDatesWorked, phWorkedNamesInRange, dbl};
 }
 
+
+// ── Holidays of any year for the Holiday Working Hours / Payroll pages ──
+// The global HOLIDAYS only holds the year the Monthly Roster has loaded, so these pages load the holidays of the
+// selected year (and the year before, for the Dec 18 start of the first period) and use them while rendering.
+window._PH_CACHE=window._PH_CACHE||{};
+function _phWithYears(years, core, again){
+  const need=years.filter(y=>window._PH_CACHE[y]===undefined);
+  if(need.length){
+    need.forEach(y=>{ window._PH_CACHE[y]=null; });
+    Promise.all(need.map(y=>db.collection('settings').doc('holidays_'+y).get().then(d=>{ window._PH_CACHE[y]=d.exists?(d.data()||{}):{}; }).catch(()=>{ window._PH_CACHE[y]={}; }))).then(()=>again());
+  }
+  if(years.some(y=>window._PH_CACHE[y]===null)) { /* still loading: show what is known now, re-render when loaded */ }
+  const keep=HOLIDAYS;
+  const merged={};
+  years.forEach(y=>{ if(typeof rosterYear!=='undefined' && rosterYear==y) Object.assign(merged,keep); else Object.assign(merged,window._PH_CACHE[y]||{}); });
+  HOLIDAYS=merged;
+  try{ core(); } finally { HOLIDAYS=keep; }
+}
 function renderWorkingHours(){
+  const y=parseInt(document.getElementById('wh-year')?.value||new Date().getFullYear());
+  _phWithYears([y-1,y], _renderWorkingHoursCore, ()=>{ if(document.getElementById('page-workhours')?.classList.contains('active')) renderWorkingHours(); });
+}
+function renderPayroll(){
+  const y=parseInt(document.getElementById('pay-year')?.value||new Date().getFullYear());
+  _phWithYears([y-1,y,y+1], _renderPayrollCore, ()=>{ if(document.getElementById('page-payroll')?.classList.contains('active')) renderPayroll(); });
+}
+
+function _renderWorkingHoursCore(){
   const year=parseInt(document.getElementById('wh-year')?.value||new Date().getFullYear());
   const q=(document.getElementById('wh-search')?.value||'').toLowerCase();
   const thead=document.getElementById('wh-thead');
@@ -7955,7 +8026,7 @@ function renderWorkingHours(){
   const rows=list.map(p=>{
     let empTotalHrs=0, empTotalDays=0;
     const cells=periods.map((period,pi)=>{
-      const {phHours, phDatesWorked, phWorkedNamesInRange}=calcHolidayWorkedHours(p.uid, period.from, period.to);
+      const {phHours, phDatesWorked, phWorkedNamesInRange, dbl}=calcHolidayWorkedHours(p.uid, period.from, period.to);
       const daysWorked=phDatesWorked.size;
       empTotalHrs+=phHours;
       empTotalDays+=daysWorked;
@@ -7973,8 +8044,10 @@ function renderWorkingHours(){
       }).join('&#10;');
       const tipAttr=` title="${tipLines}"`;
 
+      const dblTip=dbl&&dbl.hours>0?`Includes ${dbl.hours.toFixed(1)}h added due to double shift: `+dbl.items.map(i=>`${i.dk} · ${COMP_SHIFT_LBL[i.shift]||i.shift} · ${i.h.toFixed(1)}h`).join(' | '):'';
+      const dblMark=dblTip?` <span title="${dblTip.replace(/"/g,'&quot;')}" style="font-size:10px;color:#B45309;cursor:help">ⓘ</span>`:'';
       return `<td style="text-align:center;padding:4px 6px;border-left:1px solid var(--border);cursor:help"${tipAttr}>
-        <div style="font-weight:700;color:#1D4ED8">${phHours.toFixed(1)}</div>
+        <div style="font-weight:700;color:#1D4ED8">${phHours.toFixed(1)}${dblMark}</div>
         <div style="font-size:9px;color:#C8303A;margin-top:1px">${daysWorked}PH</div>
       </td>`;
     });
@@ -8343,7 +8416,107 @@ function renderSLRecord(){
   }
 })();
 
+// ══════════════════════════════════════
+// COMPENSATION RECORD (/C days: extra shift worked + decision on public holidays)
+// ══════════════════════════════════════
+let COMP_REC={};   // uid → { 'YYYY-MM-DD': {shift:'M|A|N|ADM', note:'', dec:''|'yes'|'no'} }   (settings/comp_records)
+async function loadCompRecords(){
+  try{ const d=await db.collection('settings').doc('comp_records').get(); COMP_REC=d.exists?(d.data()||{}):{}; }
+  catch(e){ COMP_REC={}; }
+}
+async function saveCompRec(uid,ds){
+  try{ await db.collection('settings').doc('comp_records').set({[uid]:{[ds]:COMP_REC[uid][ds]}},{merge:true}); }
+  catch(e){ toast('Save failed','err'); }
+}
+const COMP_SHIFT_LBL={M:'Morning',A:'Afternoon',N:'Night',ADM:'Admin'};
+function compHours(sh){ return sh==='N'?1.5:(['M','A','ADM'].includes(sh)?8.5:0); }
+function _compPH(year){
+  const y=parseInt(year);
+  if(typeof rosterYear!=='undefined'&&rosterYear==y) return HOLIDAYS;
+  window._PH_CACHE=window._PH_CACHE||{};
+  const c=window._PH_CACHE;
+  if(c[y]===undefined){
+    c[y]=null;
+    const done=()=>{ if(document.getElementById('cp-rec-wrap')?.style.display!=='none') renderCompRecord(); };
+    db.collection('settings').doc('holidays_'+y).get().then(d=>{ c[y]=d.exists?(d.data()||{}):{}; done(); }).catch(()=>{ c[y]={}; done(); });
+  }
+  return c[y]||{};
+}
+let _cpTab='bal';
+function switchCPTab(t){
+  _cpTab=t;
+  document.getElementById('cptab-bal')?.classList.toggle('active',t==='bal');
+  document.getElementById('cptab-rec')?.classList.toggle('active',t==='rec');
+  const bal=t==='bal';
+  const a=document.getElementById('cp-note'), b=document.getElementById('cp-tblwrap'), r=document.getElementById('cp-rec-wrap');
+  if(a) a.style.display=bal?'':'none'; if(b) b.style.display=bal?'':'none'; if(r) r.style.display=bal?'none':'flex';
+  renderCPBalance();
+}
+function compEnsure(uid,ds){ if(!COMP_REC[uid]) COMP_REC[uid]={}; if(!COMP_REC[uid][ds]) COMP_REC[uid][ds]={shift:'',note:'',dec:''}; return COMP_REC[uid][ds]; }
+function crSet(uid,ds,field,val){
+  const r=compEnsure(uid,ds);
+  if(field==='dec' && val==='yes' && !r.shift){ toast('Record the extra shift worked first','warn'); renderCompRecord(); return; }
+  r[field]=val;
+  if(field==='shift' && !val && r.dec==='yes') r.dec='';
+  saveCompRec(uid,ds); renderCompRecord();
+}
+function renderCompRecord(){
+  const tb=document.getElementById('cr-tbody'); if(!tb) return;
+  const year=parseInt(document.getElementById('cp-year')?.value||new Date().getFullYear());
+  const stFilter=document.getElementById('cp-status')?.value||'active';
+  const q=(document.getElementById('cp-search')?.value||'').toLowerCase();
+  const flt=document.getElementById('cr-filter')?.value||'all';
+  const ph=_compPH(year);
+  const rows=[];
+  PLANNERS.filter(p=>p.position!=='Head of COE'&&p.position!=='Head of SPC').forEach(p=>{
+    if(stFilter==='active' && !statusOkForYear(p,year,'active')) return;
+    if(!activeInYear(p,year)) return;
+    const name=`${p.firstName||''} ${p.lastName||''}`.trim();
+    if(q && !(name+(p.uid||'')).toLowerCase().includes(q)) return;
+    const sh=SHIFTS[p.uid]||{};
+    Object.keys(sh).filter(d=>d.startsWith(year+'-')&&sh[d].split('/').slice(1).includes('C')).sort().forEach(d=>{
+      const rec=(COMP_REC[p.uid]||{})[d]||{shift:'',note:'',dec:''};
+      const isPH=!!ph[d];
+      if(flt==='ph' && !isPH) return;
+      if(flt==='pending' && !(isPH && !rec.dec)) return;
+      rows.push({p,name,d,code:sh[d],isPH,phName:ph[d]||'',rec});
+    });
+  });
+  rows.sort((a,b)=>a.d.localeCompare(b.d)||a.name.localeCompare(b.name));
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:24px">No /C days for this selection.</td></tr>'; return; }
+  const esc=v=>String(v||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+  tb.innerHTML=rows.map(r=>{
+    const u=r.p.uid, d=r.d, rec=r.rec;
+    const shOpt=['','M','A','N','ADM'].map(v=>`<option value="${v}"${rec.shift===v?' selected':''}>${v?COMP_SHIFT_LBL[v]:'— select —'}</option>`).join('');
+    const decCell=r.isPH
+      ? `<select onchange="crSet('${u}','${d}','dec',this.value)" style="font-size:11px">
+           <option value=""${!rec.dec?' selected':''}>Pending</option>
+           <option value="yes"${rec.dec==='yes'?' selected':''}>To be Counted</option>
+           <option value="no"${rec.dec==='no'?' selected':''}>Not to be Counted</option></select>`
+      : '<span style="color:var(--text3)">—</span>';
+    const hrs=(r.isPH&&rec.dec==='yes'&&rec.shift)?compHours(rec.shift):0;
+    return `<tr${r.isPH&&!rec.dec?' style="background:#FEF3C7"':''}>
+      <td style="font-weight:600">${r.name}</td><td>${u}</td><td>${d}</td><td>${r.code}</td>
+      <td>${r.isPH?`<span style="color:#C8303A;font-weight:600">🚩 ${esc(r.phName)}</span>`:'<span style="color:var(--text3)">—</span>'}</td>
+      <td><select onchange="crSet('${u}','${d}','shift',this.value)" style="font-size:11px">${shOpt}</select></td>
+      <td><input type="text" value="${esc(rec.note)}" placeholder="Note…" onchange="crSet('${u}','${d}','note',this.value)" style="width:100%;min-width:160px;font-size:11px"></td>
+      <td>${decCell}</td>
+      <td style="text-align:center;font-weight:700;color:${hrs?'#1D4ED8':'var(--text3)'}">${hrs?'+'+hrs.toFixed(1)+'h':'—'}</td></tr>`;
+  }).join('');
+}
+function compGo(uid,year){
+  showPage('cpbalance');
+  const ys=document.getElementById('cp-year'); if(ys) ys.value=year;
+  const se=document.getElementById('cp-search'); if(se) se.value=uid;
+  const f=document.getElementById('cr-filter'); if(f) f.value='pending';
+  switchCPTab('rec');
+}
+
 function renderCPBalance(){
+  if(_cpTab==='rec'){ renderCompRecord(); return; }
+  _renderCPBalanceCore();
+}
+function _renderCPBalanceCore(){
   const year=parseInt(document.getElementById('cp-year')?.value||new Date().getFullYear());
   const stFilter=document.getElementById('cp-status')?.value||'active';
   const q=(document.getElementById('cp-search')?.value||'').toLowerCase();
@@ -8521,6 +8694,22 @@ function renderAlerts(){
       });
     }
 
+    // ── /C (double shift) on a public holiday — decision needed ──
+    if(typeFilter==='all'||typeFilter==='compph'){
+      const _ph4=Object.assign({},_phMap,(typeof rosterYear!=='undefined'&&rosterYear==year)?HOLIDAYS:{});
+      Object.keys(sh).filter(dk=>dk.startsWith(year+'-')&&_ph4[dk]&&String(sh[dk]).split('/').slice(1).includes('C')).sort().forEach(dk=>{
+        const cr=(COMP_REC[p.uid]||{})[dk]||{};
+        if(cr.dec) return;
+        allAlerts.push({
+          type:'compph', severity:'warn',
+          uid:p.uid, name,
+          title:`Double shift on a public holiday — ${dk}`,
+          detail:`Public holiday: ${_ph4[dk]} · roster code: ${sh[dk]} · extra shift: ${cr.shift?(COMP_SHIFT_LBL[cr.shift]||cr.shift):'not recorded yet'} · decision needed`,
+          action:`<button class="btn sm primary" onclick="compGo('${p.uid}','${year}')">Decide</button>`
+        });
+      });
+    }
+
     // ── OFF cycle violations ──
     if(typeFilter==='all'||typeFilter==='off'){
       const yearDates=Object.keys(sh).filter(dk=>dk.startsWith(year+'-')).sort();
@@ -8621,6 +8810,7 @@ function renderAlerts(){
   const admPhCount=allAlerts.filter(a=>a.type==='admph').length;
   const leavePhCount=allAlerts.filter(a=>a.type==='leaveph').length;
   const phNoHCount=allAlerts.filter(a=>a.type==='phnoh').length;
+  const compPhCount=allAlerts.filter(a=>a.type==='compph').length;
   if(summaryBar) summaryBar.innerHTML=allAlerts.length===0
     ?`<span style="color:#166534;font-weight:600">✓ No alerts for ${year}</span>`
     :`<strong style="color:#C8303A">${allAlerts.length} alert(s)</strong> in ${year} &nbsp;·&nbsp; `+
@@ -8628,6 +8818,7 @@ function renderAlerts(){
      (offCount?`<span style="color:#C8303A">✗ ${offCount} OFF violations</span> &nbsp;·&nbsp; `:'')+
      (cpCount?`<span style="color:#C8303A">✗ ${cpCount} CP deficit</span> &nbsp;·&nbsp; `:'')+
      (admPhCount?`<span style="color:#C8303A">✗ ${admPhCount} ADM on public holiday</span> &nbsp;·&nbsp; `:'')+
+     (compPhCount?`<span style="color:#92400E">⚠ ${compPhCount} double shift on public holiday — decision needed</span> &nbsp;·&nbsp; `:'')+
      (phNoHCount?`<span style="color:#C8303A">✗ ${phNoHCount} PH on non-public holiday</span> &nbsp;·&nbsp; `:'')+
      (leavePhCount?`<span style="color:#C8303A">✗ ${leavePhCount} CAL/EL on public holiday</span> &nbsp;·&nbsp; `:'')+
      (offDefCount?`<span style="color:#92400E">● ${offDefCount} OFF imbalance</span>`:'');
@@ -8648,7 +8839,7 @@ function renderAlerts(){
     byEmp[a.uid].items.push(a);
   });
 
-  const typeColors={admph:{bg:'#FEE2E2',border:'#B91C1C',icon:'🚩',label:'ADM on PH'},phnoh:{bg:'#FEF9C3',border:'#A16207',icon:'📅',label:'PH on normal day'},leaveph:{bg:'#FFEDD5',border:'#C2410C',icon:'🏖',label:'CAL/EL on PH'},sl:{bg:'#FEF3C7',border:'#F59E0B',icon:'⚠',label:'SL Decision'},off:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'OFF Cycle'},cp:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'CP Deficit'},offdeficit:{bg:'#FFF7ED',border:'#F97316',icon:'▲',label:'OFF Imbalance'}};
+  const typeColors={admph:{bg:'#FEE2E2',border:'#B91C1C',icon:'🚩',label:'ADM on PH'},compph:{bg:'#FEF3C7',border:'#F59E0B',icon:'⏱',label:'Double shift'},phnoh:{bg:'#FEF9C3',border:'#A16207',icon:'📅',label:'PH on normal day'},leaveph:{bg:'#FFEDD5',border:'#C2410C',icon:'🏖',label:'CAL/EL on PH'},sl:{bg:'#FEF3C7',border:'#F59E0B',icon:'⚠',label:'SL Decision'},off:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'OFF Cycle'},cp:{bg:'#FEE2E2',border:'#EF4444',icon:'✗',label:'CP Deficit'},offdeficit:{bg:'#FFF7ED',border:'#F97316',icon:'▲',label:'OFF Imbalance'}};
 
   body.innerHTML=Object.values(byEmp).map(emp=>`
     <div style="margin-bottom:14px;border:1px solid var(--border);border-radius:10px;overflow:hidden">
@@ -9334,7 +9525,7 @@ function acCanEdit(id){
   if(!ACCESS_ME||ACCESS_ME.admin) return true;
   return ACCESS_ME.perms[id]==='edit';
 }
-const AC_COLL={shifts:['roster'],late_hours:['roster','workhours'],planners:['planners'],assignments:['distribution'],interviews:['hiring'],events:['evcal','evsummary'],coverage_roster:['coverage'],slDecisions:['slrecord','leaves'],settings:['dataquality','turnaround','roster','workhours','distribution','hiring','workload']};
+const AC_COLL={shifts:['roster'],late_hours:['roster','workhours'],planners:['planners'],assignments:['distribution'],interviews:['hiring'],events:['evcal','evsummary'],coverage_roster:['coverage'],slDecisions:['slrecord','leaves'],settings:['dataquality','turnaround','roster','workhours','distribution','hiring','workload','cpbalance']};
 function acCanWrite(coll,docId){
   if(!ACCESS_ME||ACCESS_ME.admin) return true;
   if(coll==='settings'&&(docId==='access'||docId==='pools'||docId==='event_colors'||/^holidays_/.test(docId||''))) return coll==='settings'&&/^holidays_/.test(docId||'')&&acCanEdit('roster');
