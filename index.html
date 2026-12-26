@@ -603,6 +603,7 @@ tbody tr:hover td{background:var(--bg3)}
             <div class="decision-tabs">
               <div class="decision-tab active" id="dtab-list" onclick="switchEmpTab('list')">👥 Employees</div>
               <div class="decision-tab" id="dtab-registry" onclick="switchEmpTab('registry')">📋 Decision Registry</div>
+              <div class="decision-tab" id="dtab-cdd" onclick="switchEmpTab('cdd')">📅 CDD</div>
             </div>
           </div>
           <div id="emp-summary-strip" class="emp-summary-strip"></div><div class="filter-bar" id="emp-filters">
@@ -674,6 +675,7 @@ tbody tr:hover td{background:var(--bg3)}
         <div id="emp-registry-tab" style="display:none;flex:1;overflow-y:auto">
           <div class="registry-grid" id="registry-grid"></div>
         </div>
+        <div id="emp-cdd-tab" style="display:none;flex:1;overflow-y:auto;padding:14px 16px"></div>
       </div>
 
       <!-- ══ ROSTER PAGE ══ -->
@@ -9064,15 +9066,39 @@ function renderDataQuality(){
 // EMPLOYEE PAGE TABS
 // ══════════════════════════════════════
 function switchEmpTab(tab){
-  const isList=tab==='list';
+  const isList=tab==='list', isReg=tab==='registry', isCdd=tab==='cdd';
   document.getElementById('emp-list-tab').style.display=isList?'':'none';
-  document.getElementById('emp-registry-tab').style.display=isList?'none':'flex';
+  document.getElementById('emp-registry-tab').style.display=isReg?'flex':'none';
+  const ct=document.getElementById('emp-cdd-tab'); if(ct) ct.style.display=isCdd?'block':'none';
   document.getElementById('emp-filters').style.display=isList?'':'none';
-  document.getElementById('reg-filters').style.display=isList?'none':'';
+  document.getElementById('reg-filters').style.display=isReg?'':'none';
   document.getElementById('btn-add-emp').style.display=isList?'':'none';
   document.getElementById('dtab-list').classList.toggle('active',isList);
-  document.getElementById('dtab-registry').classList.toggle('active',!isList);
-  if(!isList) renderRegistry();
+  document.getElementById('dtab-registry').classList.toggle('active',isReg);
+  document.getElementById('dtab-cdd')?.classList.toggle('active',isCdd);
+  if(isReg) renderRegistry();
+  if(isCdd) renderCDDTab();
+}
+// CDD tab: every active employee on a CDD, the contract ending first on top (1st and 2nd CDD mixed)
+function renderCDDTab(){
+  const box=document.getElementById('emp-cdd-tab'); if(!box) return;
+  const list=_cddData().cdd.slice().sort((a,b)=>(a.end||'').localeCompare(b.end||'')||a.name.localeCompare(b.name));
+  const first=list.filter(x=>x.stage===1).length, second=list.filter(x=>x.stage>=2).length;
+  const soon=list.filter(x=>x.days>=0&&x.days<=30).length, urgent=list.filter(x=>x.days<=7).length;
+  const th='style="text-align:left;padding:8px 10px;font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--text3);border-bottom:1px solid var(--border)"';
+  const td='style="padding:8px 10px;font-size:12px;border-bottom:1px solid var(--border)"';
+  const rows=list.map((x,i)=>`<tr><td ${td}>${i+1}</td><td ${td}><b>${x.name}</b></td><td ${td}>${x.uid||''}</td><td ${td}>${x.position}</td>
+      <td ${td}><span style="background:${x.stage===1?'#DBEAFE':'#EDE9FE'};color:${x.stage===1?'#1D4ED8':'#6D28D9'};border-radius:10px;padding:2px 9px;font-size:10px;font-weight:700">${_ordinal(x.stage)} CDD</span></td>
+      <td ${td}>${fmtDate(x.start)}</td><td ${td}>${x.dur} month${x.dur!==1?'s':''}</td><td ${td}><b>${fmtDate(x.end)}</b></td><td ${td}>${_cddChip(x.days)}</td></tr>`).join('');
+  box.innerHTML=`<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      ${_cddCard('Active CDD',list.length)}${_cddCard('1st CDD',first,'#1D4ED8')}${_cddCard('2nd CDD+',second,'#6D28D9')}
+      ${_cddCard('Ending ≤ 30 days',soon,'#B45309')}${_cddCard('Ending ≤ 7 days / overdue',urgent,'#B91C1C')}
+    </div>
+    <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+      <div style="padding:10px 14px;font-weight:700;font-size:12px;color:var(--navy);border-bottom:1px solid var(--border)">📅 CDD employees — sorted by contract end date (ending first)</div>
+      ${list.length?`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th ${th}>#</th><th ${th}>Employee</th><th ${th}>UID</th><th ${th}>Position</th><th ${th}>Contract</th><th ${th}>Start</th><th ${th}>Duration</th><th ${th}>Expected end</th><th ${th}>Time left</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      :'<div style="padding:18px;text-align:center;color:var(--text3);font-size:12px">No active employees on a CDD.</div>'}
+    </div>`;
 }
 
 function renderRegistry(){
