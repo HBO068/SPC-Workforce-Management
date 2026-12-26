@@ -2898,6 +2898,17 @@ function fmtSeniority(hireDate, exitDate){
 //   e.g. viewing Dec 31 2026 → only Jan 2025–Dec 2026 accruals count; 2024 and older expire
 
 function leaveRate(sen){ return sen>=5 ? (22.5/12) : 1.75; }
+// Accrual of one full month (y, m 0-based). The month of the 5-year anniversary is split on a 30-day month:
+// days up to and including the anniversary day earn 1.75/30 each, the remaining days earn (22.5/12)/30 each.
+function _monthRate(p, y, m){
+  let h=p.hireDate; if(!h) return 0;
+  if(h.toDate) h=h.toDate(); else h=new Date((h+'').includes('T')?h:h+'T00:00:00');
+  if(h.getFullYear()+5===y && h.getMonth()===m){
+    const oldDays=Math.min(h.getDate(),30), newDays=30-oldDays;
+    return (1.75*oldDays + (22.5/12)*newDays)/30;
+  }
+  return leaveRate(seniorityYearsAt(p.hireDate, new Date(y,m,1)));
+}
 
 // Seniority in full years as of a given reference date
 function seniorityYearsAt(hireDate, refDate){
@@ -2936,7 +2947,7 @@ function calcYTDEntitlement(p, year, refDateOverride){
     const daysInMonth = new Date(yr, mo+1, 0).getDate();
     const monthStart = new Date(yr, mo, 1);
     const monthEnd   = new Date(yr, mo, daysInMonth);
-    const rate = leaveRate(seniorityYearsAt(p.hireDate, monthStart));   // rate follows seniority month by month
+    const rate = _monthRate(p, yr, mo);   // rate follows seniority month by month (5-year anniversary month split by days)
     const segStart = cursor > monthStart ? cursor : monthStart;
     const segEnd   = effectiveEnd < monthEnd ? effectiveEnd : monthEnd;
     const daysInSeg = Math.round((segEnd - segStart)/(1000*86400)) + 1;
@@ -2982,8 +2993,7 @@ function calcAccruedInYear(p, year){
   while(cursor <= effectiveEnd && cursor.getFullYear()===y){
     const eom = new Date(cursor.getFullYear(), cursor.getMonth()+1, 0);
     if(eom <= effectiveEnd){
-      const sen = seniorityYearsAt(p.hireDate, cursor);
-      total += leaveRate(sen);
+      total += _monthRate(p, cursor.getFullYear(), cursor.getMonth());
     }
     cursor = new Date(cursor.getFullYear(), cursor.getMonth()+1, 1);
   }
@@ -3036,7 +3046,7 @@ function _lvAccMonth(p,y,m){
   if(ex && ex<me) return 0;
   const dim=me.getDate();
   if(h>=ms) return leaveRate(seniorityYearsAt(p.hireDate,h))*((dim-h.getDate()+1)/dim);
-  return leaveRate(seniorityYearsAt(p.hireDate,ms));
+  return _monthRate(p,y,m);
 }
 function _lvTakenMap(uid){
   const sh=SHIFTS[uid]||{}, o={};
