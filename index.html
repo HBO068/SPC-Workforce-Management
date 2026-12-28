@@ -4746,9 +4746,9 @@ function calcSLOccurrences(uid, year){
   let curOcc=null;
   let prevWasWork=false;
   // Process dates in order to detect occurrences
-  // Rule: consecutive SL days = 1 occurrence; OFF between SL = same occurrence; working day breaks it
+  // Rule: consecutive SL days = 1 occurrence; OFF between SL = same occurrence; a working day or any other leave (e.g. CAL) between SL days starts a new occurrence
   for(const dk of allDates){
-    const base=sh[dk].replace(/\/[HCL]$/,'');
+    const base=String(sh[dk]||'').split('/')[0];
     const isSL=base==='SL';
     const isWork=workCodes.includes(base);
     const isOff=base==='OFF';
@@ -4761,10 +4761,10 @@ function calcSLOccurrences(uid, year){
         curOcc.days.push(dk);
         curOcc.endDate=dk;
       }
-    } else if(isWork){
-      curOcc=null; // working day breaks the occurrence chain
+    } else if(base && base!=='Off' && base!=='OFF'){
+      curOcc=null; // a working day OR any other leave (CAL, EL, …) breaks the occurrence chain
     }
-    // OFF or leave = doesn't break the chain (curOcc stays open if set)
+    // Only OFF days (or empty days) between SL days keep it the same occurrence
   }
   return occs;
 }
