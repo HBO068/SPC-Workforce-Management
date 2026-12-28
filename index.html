@@ -1217,7 +1217,7 @@ tbody tr:hover td{background:var(--bg3)}
               <option value="compph">Double Shift on Public Holiday (decision)</option>
             </select>
             <input type="text" id="alerts-search" placeholder="Search employee…" oninput="renderAlerts()" style="width:160px">
-            <button class="btn sm" onclick="renderAlerts()">↻ Refresh</button>
+            <button class="btn sm" onclick="refreshData(this,renderAlerts)">↻ Refresh</button>
           </div>
         </div>
         <div id="alerts-summary-bar" style="padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--border);font-size:12px;flex-shrink:0"></div>
@@ -1277,7 +1277,7 @@ tbody tr:hover td{background:var(--bg3)}
           <h2>Data Quality Check</h2>
           <div class="filter-bar">
             <select id="dq-year" onchange="renderDataQuality()"></select>
-            <button class="btn sm" onclick="renderDataQuality()" style="margin-left:4px">↻ Refresh</button>
+            <button class="btn sm" onclick="refreshData(this,renderDataQuality)" style="margin-left:4px">↻ Refresh</button>
           </div>
         </div>
         <div style="margin-bottom:14px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px;color:var(--text2)">
@@ -1958,6 +1958,15 @@ async function loadAll(){
   acApply();
   _yearsSync(); _nextYearInit();
   renderAll();
+}
+// Refresh button: reload everything from the database, then redraw the current page.
+let _refreshing=false;
+async function refreshData(btn,fn){
+  if(_refreshing) return; _refreshing=true;
+  const old=btn?btn.textContent:''; if(btn){ btn.disabled=true; btn.textContent='↻ Refreshing…'; }
+  try{ await loadAll(); if(typeof fn==='function') fn(); toast('Data refreshed from the database'); }
+  catch(e){ toast('Refresh failed: '+(e&&e.message||e),'err'); }
+  finally{ _refreshing=false; if(btn){ btn.disabled=false; btn.textContent=old; } }
 }
 async function loadPools(){
   const doc = await db.collection('settings').doc('pools').get().catch(()=>({exists:false}));
