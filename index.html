@@ -4031,7 +4031,8 @@ async function setRosterYear(y){
 const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const DAYS=['S','M','T','W','T','F','S'];
 const BASE_CODES  =['M','A','N','ADM','Off'];
-const MOD_CODES   =['/H','/C','/L'];  // WFH, Compensation, Lateness
+const MOD_CODES   =['/C','/H','/L'];  // Compensation, WFH, Lateness  (standard order: /C first, then /H, then /L)
+function normCode(c){ if(!c||c.indexOf('/')<0) return c; const p=c.split('/'); const o={C:0,H:1,L:2}; const m=p.slice(1).filter((x,i,a)=>a.indexOf(x)===i).sort((a,b)=>(o[a]??9)-(o[b]??9)); return [p[0]].concat(m).join('/'); }
 const LEAVE_CODES =['CAL','PAL','EL','SL','PH','CP','BT','TRN','CN','DL','ML','BL','CCL','ABS','AA','SGL','CL','SD','SH'];
 
 function getShift(p, ds){
@@ -4069,7 +4070,7 @@ function makePill(code){
   const lateInfo=mods.includes('L')&&LATE_HOURS[epCtx?.uid]?.[epCtx?.ds];
   // For rendering in roster cells we use epCtx loosely, so just show badge if stored
   const late='';
-  const lbl=base==='Off'?'O':code;
+  const lbl=base==='Off'?'O':normCode(code);
   return `<span class="sp ${baseCls}${modClass}">${lbl}${late}</span>`;
 }
 
@@ -4866,7 +4867,7 @@ function renderEP(){
   document.getElementById('epMods').innerHTML=showMods?MOD_CODES.map(m=>{
     const key=m.replace('/','');
     const active=mods.includes(key);
-    const label={H:'🏠/H WFH',C:'💰/C Comp',L:'⏰/L Late'}[key]||m;
+    const label={C:'💰/C Comp',H:'🏠/H WFH',L:'⏰/L Late'}[key]||m;
     return `<button class="btn sm${active?' primary':''}" onclick="epToggleMod('${key}')">${label}</button>`;
   }).join(''):'<span style="font-size:10px;color:var(--text3);padding:2px">Select a shift first</span>';
   // Leave buttons
@@ -4905,7 +4906,7 @@ function epToggleMod(key){
 function buildCode(){
   if(!epCtx.base) return '';
   if(!epCtx.mods.length) return epCtx.base;
-  return epCtx.base+'/'+epCtx.mods.join('/');
+  return normCode(epCtx.base+'/'+epCtx.mods.join('/'));
 }
 
 async function saveLate(){
@@ -5192,7 +5193,7 @@ ${sep}
   ► Full Year Balance          ${fullBal.toFixed(2)} days
 ${sep}
 
-Should you have any questions regarding your leave balance, please do not hesitate to contact the planning team.
+Should You have any Questions Regarding your leave Balance Please Do not hesitate to reach out for Clarification
 `;
 
   const mailtoLink = `mailto:${encodeURIComponent(p.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
