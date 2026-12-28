@@ -2932,9 +2932,9 @@ function calcYTDEntitlement(p, year, refDateOverride){
   const today = new Date();
   if(!(refDateOverride instanceof Date) && y > today.getFullYear()) return 0;   // year not started yet: nothing earned year-to-date
   const refDate = refDateOverride instanceof Date ? refDateOverride : (today.getFullYear()===y ? today : new Date(y,11,31));
-  let h = p.hireDate;
+  let h = spcStartDs(p);   // accrual starts when the person officially entered SPC
   if(!h) return 0;
-  if(h.toDate) h=h.toDate(); else h=new Date((h+'').includes('T')?h:h+'T00:00:00');
+  h=new Date(h+'T00:00:00');
   const exitD = p.exitDate ? (p.exitDate.toDate?p.exitDate.toDate():new Date((p.exitDate+'').includes('T')?p.exitDate:p.exitDate+'T00:00:00')) : null;
   const startOfYear = new Date(y,0,1);
   const effectiveStart = h > startOfYear ? h : startOfYear;
@@ -2973,9 +2973,9 @@ function calcAccruedInYear(p, year){
   const today = new Date();
   // End of accrual: for current year use today, for past years use Dec 31
   const endDate = today.getFullYear()===y ? today : new Date(y,11,31);
-  let h = p.hireDate;
+  let h = spcStartDs(p);   // accrual starts when the person officially entered SPC
   if(!h) return 0;
-  if(h && h.toDate) h = h.toDate(); else h = new Date((h+'').includes('T') ? h : h+'T00:00:00');
+  h = new Date(h+'T00:00:00');
   const startOfYear = new Date(y,0,1);
   let effectiveStart = h > startOfYear ? h : startOfYear;
   // If employee exited before this year started, no accrual
@@ -2989,7 +2989,7 @@ function calcAccruedInYear(p, year){
   // Partial first month
   const daysInMonth = new Date(cursor.getFullYear(),cursor.getMonth()+1,0).getDate();
   const daysLeft = daysInMonth - cursor.getDate() + 1;
-  const sen0 = seniorityYearsAt(p.hireDate, cursor);
+  const sen0 = seniorityYearsAt(p.hireDate, cursor);   // seniority from the company hire date
   total += Math.min(leaveRate(sen0), leaveRate(sen0) * daysLeft / 30);   // days x (monthly rate / 30), never above one full month
   cursor = new Date(cursor.getFullYear(), cursor.getMonth()+1, 1);
   // Full months
@@ -3042,7 +3042,7 @@ function _lvDate(v){ if(!v) return null; if(v.toDate) return v.toDate(); return 
 // Accrual credited for one month (same convention as calcAccruedInYear: hire month prorated by days, then full months at the seniority rate)
 function _lvAccMonth(p,y,m){
   if(y<2021) return 0;
-  const h=_lvDate(p.hireDate); if(!h) return 0;
+  const h=_lvDate(spcStartDs(p)); if(!h) return 0;
   const ms=new Date(y,m,1), me=new Date(y,m+1,0);
   if(h>me) return 0;
   const ex=_lvDate(p.exitDate);
@@ -3149,7 +3149,7 @@ function _leaveExpiryAlerts(p){
 // Is an employee active during a given year?
 function wasActiveInYear(p, year){
   const y = parseInt(year);
-  let h = p.hireDate;
+  let h = spcStartDs(p);
   if(!h) return false;
   if(h && h.toDate) h = h.toDate(); else h = new Date((h+'').includes('T') ? h : h+'T00:00:00');
   if(h > new Date(y,11,31)) return false; // hired after the year ended
@@ -4409,7 +4409,7 @@ function renderCoverage(){
       body+=`<td class="sc f3" style="font-size:9px;text-align:center">${(p.position||'').replace('Operations Planner','OPS').replace('Planning Manager','MGR').replace('Planning Supervisor','SUP').replace('Planning Capabilities Lead','PCL')}</td>`;
       let exitD=null, hireD=null;
       if(p.exitDate) exitD=new Date(p.exitDate+'T00:00:00');
-      if(p.hireDate){ const hs=p.hireDate.toDate?calendarDate(p.hireDate):p.hireDate; if(hs) hireD=new Date(hs+'T00:00:00'); }
+      if(p.hireDate){ const hs=spcStartDs(p); if(hs) hireD=new Date(hs+'T00:00:00'); }
       dates.forEach((d,i)=>{
         const ds=dateKey(d), wd=d.getDay(), we=wd===0||wd===6, ph=!!HOLIDAYS[ds];
         const out=(exitD&&d>exitD)||(hireD&&d<hireD);
@@ -4659,7 +4659,7 @@ function _covDoExport(selUids,selMonths){
     const poolId=main?main.poolId:'';
     const grp= shift ? `SPC-Shift ${shift}${poolId?` (${poolId.replace(/^SPC-/,'')})`:''}` : 'Management Team';
     let exitD=p.exitDate?new Date(p.exitDate+'T00:00:00'):null, hireD=null;
-    if(p.hireDate){ const hs=p.hireDate.toDate?calendarDate(p.hireDate):p.hireDate; if(hs) hireD=new Date(hs+'T00:00:00'); }
+    if(p.hireDate){ const hs=spcStartDs(p); if(hs) hireD=new Date(hs+'T00:00:00'); }
     let any=false;
     for(let d=new Date(first); d<=last; d.setDate(d.getDate()+1)){
       if((exitD&&d>exitD)||(hireD&&d<hireD)) continue;
@@ -5311,7 +5311,7 @@ function renderTurnaround(){
     const lastDay=new Date(y,m+1,0);
     // Hire check
     if(p.hireDate){
-      const hd=new Date(p.hireDate+'T00:00:00');
+      const hd=new Date((spcStartDs(p)||p.hireDate)+'T00:00:00');
       if(hd>lastDay) return false;
     }
     // Exit check — exit month still counts, gap shows next month
@@ -5637,7 +5637,7 @@ function _refreshTotalsOnly(y){
   // Recompute opsActual for current year
   function isActiveInMonth(p,yr,m){
     const firstDay=new Date(yr,m,1);const lastDay=new Date(yr,m+1,0);
-    if(p.hireDate){const hd=new Date(p.hireDate+'T00:00:00');if(hd>lastDay) return false;}
+    if(p.hireDate){const hd=new Date((spcStartDs(p)||p.hireDate)+'T00:00:00');if(hd>lastDay) return false;}
     if(p.exitDate){const ed=new Date(p.exitDate+'T00:00:00');if(ed<firstDay) return false;}
     const st=_derivedExitStatus(p);
     const _xd=p.exitDate||(()=>{const h=Array.isArray(p.history)?p.history:[];const ex=h.filter(e=>e&&(e.type==='terminated'||e.type==='resigned')).sort((a,b)=>(b.date||'').localeCompare(a.date||''));return ex.length?ex[0].date:null;})();
@@ -9762,9 +9762,23 @@ async function dqNote(uid,year){
 // ══════════════════════════════════════
 // TIMELINE RULE — a person appears only in the periods they were employed
 // ══════════════════════════════════════
+// Date a person officially entered SPC. Source of truth = Career History: if the person was hired as "Other" (outside SPC),
+// the entry is the date of their first promotion into an SPC position. Everyone else enters on their hire date.
+// Seniority (5 years) always counts from the company hire date (p.hireDate).
+function spcStartDs(p){
+  let base=''; if(p.hireDate){ base=p.hireDate.toDate?calendarDate(p.hireDate):String(p.hireDate).slice(0,10); }
+  const h=(Array.isArray(p.history)?p.history:[]).filter(e=>e&&e.date).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  const hired=h.find(e=>e.type==='hired'), firstPromo=h.find(e=>e.type==='promoted');
+  const startPos=(hired&&hired.position)||(firstPromo&&firstPromo.fromPosition)||'';
+  if(startPos==='Other'){
+    const entry=h.find(e=>e.type==='promoted'&&e.toPosition&&e.toPosition!=='Other');
+    if(entry){ const d=String(entry.date).slice(0,10); return (base&&d<base)?base:d; }
+  }
+  return base;
+}
 function _dP(v){ if(!v) return null; if(v.toDate) return v.toDate(); const d=new Date((v+'').includes('T')?v:v+'T00:00:00'); return isNaN(d.getTime())?null:d; }
 function activeInRange(p,from,to){
-  const h=_dP(p.hireDate), x=_dP(p.exitDate);
+  const h=_dP(spcStartDs(p)), x=_dP(p.exitDate);
   if(h && h>to) return false;
   if(x && x<from) return false;
   return true;
