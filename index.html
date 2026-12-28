@@ -6218,10 +6218,10 @@ function renderFTERequired(){
   ];
 
   const colW = 150;
-  let html=`<div style="overflow-x:auto">
+  let html=`<div id="fte-req-wrap" style="overflow:auto;max-height:70vh;border:1px solid var(--border)">
   <table class="fte-tbl" style="min-width:${240+terminals.length*colW}px;border-collapse:collapse">
     <thead><tr>
-      <th style="min-width:240px;text-align:left;position:sticky;left:0;z-index:7;background:var(--bg3);padding:8px 12px;font-size:11px;box-shadow:2px 0 0 var(--border2)">Metric</th>
+      <th style="min-width:240px;text-align:left;position:sticky;top:0;left:0;z-index:8;background:var(--bg3);padding:8px 12px;font-size:11px;box-shadow:2px 0 0 var(--border2)">Metric</th>
       ${terminals.map(t=>`<th style="min-width:${colW}px;text-align:center;padding:8px;font-size:11px">${t}</th>`).join('')}
     </tr></thead><tbody>`;
 
@@ -6345,7 +6345,15 @@ function renderFTERequired(){
   </div>`+_reqDefsHTML(y);
 
   body.innerHTML=html;
+  _fteFitWrap(); setTimeout(_fteFitWrap,60);
 }
+// One scroll box for the whole table (both directions, header and first column stay put); it is sized to the visible window
+function _fteFitWrap(){
+  const w=document.getElementById('fte-req-wrap'); if(!w||!w.offsetParent) return;
+  const top=w.getBoundingClientRect().top;
+  w.style.maxHeight=Math.max(260,Math.floor(window.innerHeight-top-24))+'px';
+}
+window.addEventListener('resize',()=>{ try{ _fteFitWrap(); }catch(e){} });
 
 // ══════════════════════════════════════
 // FTE TURNAROUND DASHBOARD
@@ -7840,7 +7848,7 @@ function renderWDA(){
   const cell=(v,b)=>`<td style="text-align:center;${b?'font-weight:700':''}${v===0?';color:var(--text3)':''}">${v}</td>`;
   tb.innerHTML=rows.map(r=>{
     for(const k in tot) tot[k]+=r.c[k];
-    return `<tr><td style="font-weight:600">${r.name}</td><td>${r.p.uid||''}</td><td>${posBadge(posForYear(r.p,year))}</td>
+    return `<tr><td style="font-weight:600">${r.name}</td><td>${r.p.uid||''}</td><td>${posBadge(posForYear(r.p,parseInt(document.getElementById('wda-year')?.value||new Date().getFullYear())))}</td>
       ${cell(r.c.ADM)}${cell(r.c.M)}${cell(r.c.A)}${cell(r.c.N)}${cell(r.c.Off)}${cell(r.c.CP)}${cell(r.c.total,1)}</tr>`;
   }).join('')+`<tr style="background:var(--surface2,#eef3f3);font-weight:700"><td colspan="3">Total (${rows.length} employees)</td>
       ${cell(tot.ADM,1)}${cell(tot.M,1)}${cell(tot.A,1)}${cell(tot.N,1)}${cell(tot.Off,1)}${cell(tot.CP,1)}${cell(tot.total,1)}</tr>`;
@@ -7850,7 +7858,7 @@ function exportWDA(){
   const view=document.getElementById('wda-view')?.value||'year';
   const y=document.getElementById('wda-year').value, m=document.getElementById('wda-month').value;
   let csv='Name,UID,Position,ADM,Morning,Afternoon,Night,Off,CP,Total Working Days\n';
-  rows.forEach(r=>{ csv+=[`"${r.name}"`,r.p.uid||'',`"${r.p.position||''}"`,r.c.ADM,r.c.M,r.c.A,r.c.N,r.c.Off,r.c.CP,r.c.total].join(',')+'\n'; });
+  rows.forEach(r=>{ csv+=[`"${r.name}"`,r.p.uid||'',`"${posForYear(r.p,y)||''}"`,r.c.ADM,r.c.M,r.c.A,r.c.N,r.c.Off,r.c.CP,r.c.total].join(',')+'\n'; });
   const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
   a.download=`Working_Day_Analysis_${y}${view==='month'?'_'+String(m).padStart(2,'0'):''}.csv`; a.click();
 }
@@ -11077,7 +11085,7 @@ function renderContractAlerts(){
     </div>`).join('');
 }
 
-function dismissContractAlert(id){
+function dismissContractAlert(id){ setTimeout(()=>{ try{ _fteFitWrap(); }catch(e){} },80);
   _dismissedAlerts.add(id);
   renderContractAlerts();
 }
