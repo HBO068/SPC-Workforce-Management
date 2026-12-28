@@ -3162,9 +3162,15 @@ function wasActiveInYear(p, year){
   if(!h) return false;
   if(h && h.toDate) h = h.toDate(); else h = new Date((h+'').includes('T') ? h : h+'T00:00:00');
   if(h > new Date(y,11,31) && !(p.uid&&_hasDataInRange(p.uid,new Date(y,0,1),new Date(y,11,31)))) return false; // starts after the year ended (unless roster data exists in that year)
-  const exitD = p.exitDate ? (p.exitDate.toDate ? p.exitDate.toDate() : new Date((p.exitDate+'').includes('T')?p.exitDate:p.exitDate+'T00:00:00')) : null;
-  if(exitD && exitD < new Date(y,0,1)) return false; // exited before year started
+  const _end=spcEndDs(p);
+  const exitD = _end ? new Date(_end+'T00:00:00') : (p.exitDate ? (p.exitDate.toDate ? p.exitDate.toDate() : new Date((p.exitDate+'').includes('T')?p.exitDate:p.exitDate+'T00:00:00')) : null);
+  if(exitD && exitD < new Date(y,0,1)) return false; // left SPC before the year started
   return true;
+}
+// Position a person held during a year (last day of the year, or the day they left SPC if earlier), from the Career History.
+function posForYear(p,y){
+  let r=parseInt(y)+'-12-31'; const en=(typeof spcEndDs==='function')?spcEndDs(p):''; if(en&&en<r){ const d=new Date(en+'T00:00:00'); d.setDate(d.getDate()-1); r=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  const q=posAtDs(p,r); return q||p.position;
 }
 function posBadge(pos){
   const m={'Planning Manager':'pos-pm','Planning Supervisor':'pos-sup','Planning Capabilities Lead':'pos-pcl','Operations Planner':'pos-pln','Head of COE':'pos-hcoe','Head of SPC':'pos-hcoe','Data Analyst':'pos-da'};
@@ -4183,15 +4189,7 @@ function renderRoster(){
     }
     if(stFil==='active' && pst!=='active'){
       // For exited employees: include only if their exit month >= viewed month range
-      const _exs=exitDateStr(p);
-      if(!_exs) return false;
-      const exitD=new Date(_exs+'T00:00:00');
-      const exitYear=exitD.getFullYear();
-      if(exitYear > rosterYear) return true;   // left later: was active in the viewed year
-      if(exitYear < rosterYear) return false;  // left before the viewed year
-      // If showing a specific month, only include if exit month >= sel
-      if(!isNaN(sel) && exitD.getMonth() < sel) return false;
-      return true;
+      return false;   // "Active only" = active today (their hire / start date is still respected by the timeline rule above)
     }
     return true;
   });
@@ -4258,8 +4256,11 @@ function renderRoster(){
   const _scrollTarget = dates.length?dateKey(dates[0]):null;
   // Group by position
   const posOrder=['Planning Manager','Planning Supervisor','Planning Capabilities Lead','Operations Planner'];
+  // Position the person held in the viewed period (from the Career History), not only today's position
+  const _refDs=dates.length?dateKey(dates[dates.length-1]):'';
+  const _rPos=p=>{ let r=_refDs; const en=spcEndDs(p); if(en&&en<r){ const d=new Date(en+'T00:00:00'); d.setDate(d.getDate()-1); r=dateKey(d); } const q=posAtDs(p,r); return posOrder.includes(q)?q:p.position; };
   posOrder.forEach(pos=>{
-    const group=planners.filter(p=>p.position===pos);
+    const group=planners.filter(p=>_rPos(p)===pos);
     if(!group.length) return;
     body+=`<tr class="grp"><td class="sc f0"></td><td class="sc f1" colspan="3">${pos}<span class="grp-cnt">${group.length}</span></td>${dates.map(()=>'<td></td>').join('')}</tr>`;
     group.forEach((p,idx)=>{
@@ -4268,7 +4269,7 @@ function renderRoster(){
       body+=`<td class="sc f0" style="font-size:9px;color:var(--text3);text-align:center">${rowNum}</td>`;
       body+=`<td class="sc f1"><div class="emp-cell"><div class="emp-name">${p.firstName||''} ${p.lastName||''}${poolBadge(p.uid)}${dqLocked(p.uid,y)?' <span title="Year validated — locked" style="font-size:10px">🔒</span>':''}</div><div class="emp-meta">${p.payrollId||''}</div></div></td>`;
       body+=`<td class="sc f2" style="font-family:monospace;font-size:9px;font-weight:700;color:var(--accent);text-align:center">${p.uid||''}</td>`;
-      body+=`<td class="sc f3" style="font-size:9px;text-align:center">${(p.position||'').replace('Operations Planner','OPS').replace('Planning Manager','MGR').replace('Planning Supervisor','SUP').replace('Planning Capabilities Lead','PCL')}</td>`;
+      body+=`<td class="sc f3" style="font-size:9px;text-align:center">${(_rPos(p)||'').replace('Operations Planner','OPS').replace('Planning Manager','MGR').replace('Planning Supervisor','SUP').replace('Planning Capabilities Lead','PCL')}</td>`;
       // Determine hire/exit date for cell locking
       let exitD=null, hireD=null;
       if(p.exitDate) exitD=new Date(p.exitDate+'T00:00:00');
@@ -5141,7 +5142,7 @@ function renderLeaves(){
     return `<tr>
       <td style="font-weight:600">${p.firstName||''} ${p.lastName||''}</td>
       <td><span class="uid-badge">${p.uid}</span></td>
-      <td>${posBadge(p.position)}</td>
+      <td>${posBadge(posForYear(p,y))}</td>
       <td style="font-size:11px;color:var(--text3)">${fmtDate(p.hireDate)}</td>
       <td>${statusPill(st)}</td>
       <td style="color:var(--text2);font-weight:600">${lv.prevBalance.toFixed(2)}d</td>
@@ -7839,7 +7840,7 @@ function renderWDA(){
   const cell=(v,b)=>`<td style="text-align:center;${b?'font-weight:700':''}${v===0?';color:var(--text3)':''}">${v}</td>`;
   tb.innerHTML=rows.map(r=>{
     for(const k in tot) tot[k]+=r.c[k];
-    return `<tr><td style="font-weight:600">${r.name}</td><td>${r.p.uid||''}</td><td>${posBadge(r.p.position)}</td>
+    return `<tr><td style="font-weight:600">${r.name}</td><td>${r.p.uid||''}</td><td>${posBadge(posForYear(r.p,year))}</td>
       ${cell(r.c.ADM)}${cell(r.c.M)}${cell(r.c.A)}${cell(r.c.N)}${cell(r.c.Off)}${cell(r.c.CP)}${cell(r.c.total,1)}</tr>`;
   }).join('')+`<tr style="background:var(--surface2,#eef3f3);font-weight:700"><td colspan="3">Total (${rows.length} employees)</td>
       ${cell(tot.ADM,1)}${cell(tot.M,1)}${cell(tot.A,1)}${cell(tot.N,1)}${cell(tot.Off,1)}${cell(tot.CP,1)}${cell(tot.total,1)}</tr>`;
@@ -8623,7 +8624,7 @@ function _renderCPBalanceCore(){
     return `<tr>
       <td style="font-weight:600">${name}</td>
       <td><span class="uid-badge">${p.uid}</span></td>
-      <td>${posBadge(p.position)}</td>
+      <td>${posBadge(posForYear(p,year))}</td>
       <td style="text-align:center;color:var(--text2)">${is2020?'—':(opening>0?'+'+opening:opening)}</td>
       <td style="text-align:center;color:#166534;font-weight:600">${cEarned>0?'+'+cEarned:'—'}</td>
       <td style="text-align:center;color:${cpTaken>0?'#C8303A':'var(--text2)'}">${cpTaken>0?'-'+cpTaken:'—'}</td>
@@ -9807,6 +9808,21 @@ function spcStartDs(p){
   return base;
 }
 function _dP(v){ if(!v) return null; if(v.toDate) return v.toDate(); const d=new Date((v+'').includes('T')?v:v+'T00:00:00'); return isNaN(d.getTime())?null:d; }
+// Last day inside SPC: the exit date, or the date they were moved out of SPC (promoted to "Other…"), whichever comes first.
+function spcEndDs(p){
+  let e=exitDateStr(p)||'';
+  const h=Array.isArray(p.history)?p.history:[];
+  h.filter(x=>x&&x.type==='promoted'&&x.date&&String(x.toPosition||'').toLowerCase().startsWith('other')).forEach(x=>{ const d=String(x.date).slice(0,10); if(!e||d<e) e=d; });
+  return e;
+}
+// Position a person held on a given day, from the Career History.
+function posAtDs(p,ds){
+  const h=(Array.isArray(p.history)?p.history:[]).filter(e=>e&&e.date&&(e.type==='hired'||e.type==='promoted')).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  let pos='';
+  h.forEach(e=>{ if(String(e.date).slice(0,10)<=ds){ if(e.type==='hired') pos=e.position||pos; else pos=e.toPosition||pos; } });
+  if(!pos){ const f=h[0]; pos=(f&&f.type==='promoted'&&f.fromPosition)||(f&&f.type==='hired'&&f.position)||p.position; }
+  return pos||p.position;
+}
 // A person has "shift data" on a day when something other than blank/Off was saved in the roster for that day.
 function hasShiftData(uid,ds){ const c=((SHIFTS[uid]||{})[ds])||''; return !!c && c.split('/')[0]!=='Off'; }
 function _hasDataInRange(uid,from,to){
@@ -9817,7 +9833,7 @@ function _hasDataInRange(uid,from,to){
   return false;
 }
 function activeInRange(p,from,to){
-  const h=_dP(spcStartDs(p)), x=_dP(p.exitDate);
+  const h=_dP(spcStartDs(p)), x=_dP(spcEndDs(p)||p.exitDate);
   // Official start date decides, but if roster data was really saved in the period, the person was working then → show.
   if(h && h>to && !(p.uid&&_hasDataInRange(p.uid,from,to))) return false;
   if(x && x<from) return false;
@@ -9835,9 +9851,7 @@ function exitDateStr(p){
 // "Active only" for a given year = the person was still employed at some point of that year (left in that year or later, or never left).
 function statusOkForYear(p,y,stFilter){
   if(stFilter!=='active') return true;
-  if(_derivedExitStatus(p)==='active') return true;
-  const xs=exitDateStr(p); if(!xs) return false;
-  return parseInt(xs.slice(0,4))>=parseInt(y);
+  return _derivedExitStatus(p)==='active';   // "Active only" = active today; "All employees" shows everyone who was employed in the year
 }
 
 // ══════════════════════════════════════
