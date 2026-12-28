@@ -5804,8 +5804,10 @@ async function loadFTERequired(){
       const d=doc.data();
       if(d.plannerCapability) FTE_REQ_DATA.plannerCapability=d.plannerCapability;
       if(d.cfElements) FTE_REQ_DATA.cfElements=d.cfElements;
+      if(d.cfTips) FTE_REQ_DATA.cfTips=d.cfTips;
       if(d.terminals) FTE_REQ_DATA.terminals=d.terminals;
     }
+    if(!(doc.exists&&doc.data().cfElements)) FTE_REQ_DATA.cfElements={};   // nothing saved yet → built-in lists
     const _n=_cfNormalize();
     if(_n>0){ toast(_n+' saved CF selection(s) were not in the new CF lists and were reset to 0','err'); queueReqSave().catch(()=>{}); }
   }catch(e){}
@@ -5830,7 +5832,7 @@ function _cfKeys(){ const k=Object.keys(FTE_REQ_DATA.cfElements||{}); return [..
 function _cfNormalize(){
   const ce=FTE_REQ_DATA.cfElements||(FTE_REQ_DATA.cfElements={});
   const ordered={};
-  _CF_ORDER.forEach(k=>{ ordered[k]=_CF_OPTS[k].slice(); });
+  _CF_ORDER.forEach(k=>{ ordered[k]=(Array.isArray(ce[k])&&ce[k].length)?ce[k].slice():_CF_OPTS[k].slice(); });   // the lists saved in the database win; defaults only if nothing saved
   Object.keys(ce).forEach(k=>{ if(!_CF_ORDER.includes(k)) ordered[k]=ce[k]; });
   FTE_REQ_DATA.cfElements=ordered;
   let n=0;
@@ -5840,12 +5842,14 @@ function _cfNormalize(){
     _CF_ORDER.forEach(k=>{
       if(cv[k]===undefined) return;
       const v=parseFloat(cv[k])||0;
-      if(!_CF_OPTS[k].some(o=>Math.abs(o-v)<1e-9)){ cv[k]=0; n++; }
+      /* values already chosen are kept even if the list was edited later — the dropdown shows them as an extra option */
     });
   }));
   return n;
 }
 const _cfLabel=k=>_CF_LABEL[k]||k;
+// Text of the ⓘ tooltip: the one saved in the database (edited in ⚙ CF Elements), else the built-in default
+const _cfTip=k=>{ const t=(FTE_REQ_DATA.cfTips||{})[k]; return (typeof t==='string')?t:(_CF_TIP[k]||''); };
 // CF element management modal
 function openCFSettings(){
   const el=FTE_REQ_DATA.cfElements;
@@ -5857,10 +5861,12 @@ function openCFSettings(){
     html+=`<div class="cf-el-row" data-name="${name}" style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:10px 12px;margin-bottom:8px">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
         <span style="font-weight:700;font-size:11px;flex:1">${_cfLabel(name)}</span>
-        ${_CF_ORDER.includes(name)?'<span style="font-size:10px;color:var(--text3)">fixed values</span>':`<button class="btn sm danger" onclick="removeCFElement('${name}')">Remove element</button>`}
+        ${_CF_ORDER.includes(name)?'<span style="font-size:10px;color:var(--text3)">editable</span>':`<button class="btn sm danger" onclick="removeCFElement('${name}')">Remove element</button>`}
       </div>
       <div style="font-size:10px;color:var(--text3);margin-bottom:4px">Values (comma-separated):</div>
-      <input class="cf-opts-input" data-name="${name}" value="${opts.join(', ')}" ${_CF_ORDER.includes(name)?'readonly':''} style="width:100%;height:28px;font-size:11px;padding:0 8px;border:1px solid var(--border2);border-radius:var(--r);font-family:inherit">
+      <input class="cf-opts-input" data-name="${name}" value="${opts.join(', ')}" style="width:100%;height:28px;font-size:11px;padding:0 8px;border:1px solid var(--border2);border-radius:var(--r);font-family:inherit">
+      <div style="font-size:10px;color:var(--text3);margin:8px 0 4px">Description shown in the ⓘ tooltip (one line per option):</div>
+      <textarea class="cf-tip-input" data-name="${name}" rows="3" style="width:100%;font-size:11px;padding:6px 8px;border:1px solid var(--border2);border-radius:var(--r);font-family:inherit;resize:vertical">${String(_cfTip(name)).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</textarea>
     </div>`;
   });
   html+=`</div>
@@ -5900,11 +5906,14 @@ function saveCFSettings(){
     const opts=inp.value.split(',').map(x=>parseFloat(x.trim())).filter(x=>!isNaN(x));
     if(name && opts.length) FTE_REQ_DATA.cfElements[name]=opts;
   });
+  FTE_REQ_DATA.cfTips=FTE_REQ_DATA.cfTips||{};
+  document.querySelectorAll('.cf-tip-input').forEach(t=>{ FTE_REQ_DATA.cfTips[t.dataset.name]=t.value; });
   _cfNormalize();
   const pcVal=parseFloat(document.getElementById('pc-val').value);
   if(!isNaN(pcVal)&&pcVal>0) FTE_REQ_DATA.plannerCapability=pcVal;
   closeModal('modal-cf');
   renderFTERequired();
+  queueReqSave().catch(()=>{});   // saved to the database straight away
 }
 
 function _getReqEntry(terminal, year){
@@ -6196,7 +6205,7 @@ function renderFTERequired(){
     {type:'calc',  key:'wmScope',      label:'Weekly Moves (SPC Scope)',      note:'Auto: Total × Scope %'},
     {type:'sep'},
     {type:'section', label:'🔢 Complexity Factor (CF)'},
-    ...cfKeys.map(el=>({type:'cf', key:'cf-'+el, label:_cfLabel(el), cfKey:el, tip:_CF_TIP[el]})),
+    ...cfKeys.map(el=>({type:'cf', key:'cf-'+el, label:_cfLabel(el), cfKey:el, tip:_cfTip(el)})),
     {type:'calc',  key:'total-cf',     label:'Complexity Factor (CF)',        bold:true},
     {type:'sep'},
     {type:'section', label:'📊 Delivery Capacity'},
@@ -6278,8 +6287,9 @@ function renderFTERequired(){
           html+=numCell(`<span style="color:var(--text3)">${row.value}</span>`);
           break;
         case 'cf':{
-          const opts=cfElements[row.cfKey]||[];
+          let opts=(cfElements[row.cfKey]||[]).slice();
           const cur=cfVals[row.cfKey]!==undefined?cfVals[row.cfKey]:opts[0]||0;
+          if(!opts.some(o=>Math.abs(o-(parseFloat(cur)||0))<1e-9)) { opts.push(parseFloat(cur)||0); opts.sort((a,b)=>a-b); }   // keep a saved value that is no longer in the list
           html+=`<td style="text-align:center;padding:3px 6px"><select style="width:72px;height:26px;font-size:11px;padding:0 4px;border:1px solid var(--border2);border-radius:var(--r)" onchange="updateReqCF('${term}',${y},'${row.cfKey}',this.value)">
             ${opts.map(o=>`<option value="${o}"${parseFloat(cur)===o?'selected':''}>${o}</option>`).join('')}
           </select></td>`;
