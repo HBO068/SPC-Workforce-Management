@@ -4114,9 +4114,9 @@ function cellPill(code, uid, ds){
     const cr=(COMP_REC[uid]||{})[ds];
     const decTxt=!cr||!cr.dec?'Pending':(cr.dec==='yes'?'To be Counted':'Not to be Counted');
     const lines=['Compensation day (/C)'];
-    lines.push(cr&&cr.shift?`Extra shift worked: ${COMP_SHIFT_LBL[cr.shift]||cr.shift}`:'Extra shift not recorded yet (CP Balance › Compensation Record)');
+    lines.push(cr&&cr.shift?(cr.shift==='OFF'?'Came on Off day — counted as a normal working day (no decision)':`Extra shift worked: ${COMP_SHIFT_LBL[cr.shift]||cr.shift}`):'Extra shift not recorded yet (CP Balance › Compensation Record)');
     if(cr&&cr.note) lines.push(`Note: ${cr.note}`);
-    if((_compPH(ds.substring(0,4))||{})[ds]) lines.push(`Public holiday · Decision: ${decTxt}`);
+    { const _i=compPHInfo(code,ds,cr&&cr.shift); if(_i&&!(cr&&cr.shift==='OFF')) lines.push(`Public holiday${_i.date!==ds?' ('+_i.date+')':''} · Decision: ${decTxt}`); }
     titleAttr=` title="${lines.join('&#10;').replace(/"/g,'&quot;')}"`;
   }
   return `<span class="sp ${baseCls}${modClass}"${titleAttr}>${label}</span>${badge}`;
@@ -4844,7 +4844,7 @@ async function saveSLDecisionFromModal(paid){
 }
 
 function openEP(el,uid,ds){
-  if(dqLockedDate(uid,ds)){ toast('🔒 '+ds.slice(0,4)+' is validated for this employee — roster is locked (unlock it in Data Quality Check)','warn'); return; }
+  if(dqLockedDate(uid,ds)){ toast(lockWhy(uid,ds)||('🔒 '+ds.slice(0,4)+' is validated for this employee — roster is locked (unlock it in Data Quality Check)'),'warn'); return; }
   const p=PLANNERS.find(x=>x.uid===uid);
   const cur=p?getShift(p,ds):'';
   // Parse current code into base + mods
@@ -4919,7 +4919,7 @@ function buildCode(){
 }
 
 async function saveLate(){
-  if(dqLockedDate(epCtx.uid,epCtx.ds)){ toast('🔒 This year is validated for this employee — locked','warn'); closeModal('modal-late'); return; }
+  if(dqLockedDate(epCtx.uid,epCtx.ds)){ toast(lockWhy(epCtx.uid,epCtx.ds)||'🔒 This year is validated for this employee — locked','warn'); closeModal('modal-late'); return; }
   const h=parseFloat(document.getElementById('late-hours').value)||0;
   const m=parseInt(document.getElementById('late-minutes').value)||0;
   const total=(h+(m/60)).toFixed(2);
@@ -4944,7 +4944,7 @@ async function applyCode(code){
 async function saveShift(code){
   const p=PLANNERS.find(x=>x.uid===epCtx.uid);
   if(!p) return;
-  if(dqLockedDate(p.uid,epCtx.ds)){ toast('🔒 This year is validated for this employee — locked','warn'); closeEP(); return; }
+  if(dqLockedDate(p.uid,epCtx.ds)){ toast(lockWhy(p.uid,epCtx.ds)||'🔒 This year is validated for this employee — locked','warn'); closeEP(); return; }
   if(!SHIFTS[p.uid]) SHIFTS[p.uid]={};
   const isOff=!code||code==='Off';
   if(isOff) delete SHIFTS[p.uid][epCtx.ds];
@@ -5202,7 +5202,7 @@ ${sep}
   ► Full Year Balance          ${fullBal.toFixed(2)} days
 ${sep}
 
-Should You have any Questions Regarding your leave Balance Please Do not hesitate to reach out for Clarification
+Should You have any Questions Regarding your leave Balance, Please Do not hesitate to reach out for Clarification
 `;
 
   const mailtoLink = `mailto:${encodeURIComponent(p.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
@@ -7935,10 +7935,11 @@ function calcHolidayWorkedHours(uid, from, to){
   const cr=COMP_REC[uid]||{};
   Object.keys(cr).forEach(dk=>{
     const r=cr[dk]; if(!r||r.dec!=='yes'||!r.shift) return;
-    const d=new Date(dk+'T00:00:00'); if(d<from||d>to) return;
-    if(!HOLIDAYS[dk]) return;
+    const xd=compExtraDate(sh[dk],dk,r.shift);
+    const d=new Date(xd+'T00:00:00'); if(d<from||d>to) return;
+    if(!HOLIDAYS[xd]) return;
     const h=compHours(r.shift); if(!h) return;
-    dbl.hours+=h; dbl.items.push({dk,shift:r.shift,h});
+    dbl.hours+=h; dbl.items.push({dk:xd,shift:r.shift,h});
     totalHours+=h;
   });
   return {phHours:totalHours, phDatesWorked, phWorkedNamesInRange, dbl};
@@ -8451,7 +8452,20 @@ async function saveCompRec(uid,ds){
   try{ await db.collection('settings').doc('comp_records').set({[uid]:{[ds]:COMP_REC[uid][ds]}},{merge:true}); }
   catch(e){ toast('Save failed','err'); }
 }
-const COMP_SHIFT_LBL={M:'Morning',A:'Afternoon',N:'Night',ADM:'Admin'};
+const COMP_SHIFT_LBL={M:'Morning',A:'Afternoon',N:'Night',ADM:'Admin',OFF:'Came on Off day'};
+function _cAdd(dk,n){ const d=new Date(dk+'T00:00:00'); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+// Date the extra shift really falls on: after a Night, an extra Morning is the next day; an extra Afternoon is the day the Night starts.
+function compExtraDate(code,dk,shift){ const base=String(code||'').split('/')[0]; return (base==='N'&&shift==='M')?_cAdd(dk,1):dk; }
+// Dates whose holiday status decides whether this /C day needs a decision
+function compDates(code,dk,shift){
+  if(shift==='OFF') return [];
+  if(shift) return [compExtraDate(code,dk,shift)];
+  return String(code||'').split('/')[0]==='N' ? [dk,_cAdd(dk,1)] : [dk];
+}
+function compPHInfo(code,dk,shift){
+  for(const x of compDates(code,dk,shift)){ const m=_compPH(x.slice(0,4))||{}; if(m[x]) return {date:x,name:m[x]}; }
+  return null;
+}
 function compHours(sh){ return sh==='N'?1.5:(['M','A','ADM'].includes(sh)?8.5:0); }
 function _compPH(year){
   const y=parseInt(year);
@@ -8499,10 +8513,11 @@ function renderCompRecord(){
     const sh=SHIFTS[p.uid]||{};
     Object.keys(sh).filter(d=>d.startsWith(year+'-')&&sh[d].split('/').slice(1).includes('C')).sort().forEach(d=>{
       const rec=(COMP_REC[p.uid]||{})[d]||{shift:'',note:'',dec:''};
-      const isPH=!!ph[d];
-      if(flt==='ph' && !isPH) return;
+      const info=compPHInfo(sh[d],d,rec.shift);
+      const isPH=!!info;
+      if(flt==='ph' && !(isPH||rec.shift==='OFF')) return;
       if(flt==='pending' && !(isPH && !rec.dec)) return;
-      rows.push({p,name,d,code:sh[d],isPH,phName:ph[d]||'',rec});
+      rows.push({p,name,d,code:sh[d],isPH,phName:info?(info.name+(info.date!==d?' ('+info.date+')':'')):'',rec});
     });
   });
   rows.sort((a,b)=>a.d.localeCompare(b.d)||a.name.localeCompare(b.name));
@@ -8510,8 +8525,10 @@ function renderCompRecord(){
   const esc=v=>String(v||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
   tb.innerHTML=rows.map(r=>{
     const u=r.p.uid, d=r.d, rec=r.rec;
-    const shOpt=['','M','A','N','ADM'].map(v=>`<option value="${v}"${rec.shift===v?' selected':''}>${v?COMP_SHIFT_LBL[v]:'— select —'}</option>`).join('');
-    const decCell=r.isPH
+    const shOpt=['','M','A','N','ADM','OFF'].map(v=>`<option value="${v}"${rec.shift===v?' selected':''}>${v?COMP_SHIFT_LBL[v]:'— select —'}</option>`).join('');
+    const decCell=rec.shift==='OFF'
+      ? '<span style="color:var(--text3);font-size:11px">Counted as a normal day</span>'
+      : r.isPH
       ? `<select onchange="crSet('${u}','${d}','dec',this.value)" style="font-size:11px">
            <option value=""${!rec.dec?' selected':''}>Pending</option>
            <option value="yes"${rec.dec==='yes'?' selected':''}>To be Counted</option>
@@ -8720,14 +8737,15 @@ function renderAlerts(){
     // ── /C (double shift) on a public holiday — decision needed ──
     if(typeFilter==='all'||typeFilter==='compph'){
       const _ph4=Object.assign({},_phMap,(typeof rosterYear!=='undefined'&&rosterYear==year)?HOLIDAYS:{});
-      Object.keys(sh).filter(dk=>dk.startsWith(year+'-')&&_ph4[dk]&&String(sh[dk]).split('/').slice(1).includes('C')).sort().forEach(dk=>{
+      Object.keys(sh).filter(dk=>dk.startsWith(year+'-')&&String(sh[dk]).split('/').slice(1).includes('C')).sort().forEach(dk=>{
         const cr=(COMP_REC[p.uid]||{})[dk]||{};
-        if(cr.dec) return;
+        if(cr.dec||cr.shift==='OFF') return;
+        const _inf=compPHInfo(sh[dk],dk,cr.shift); if(!_inf) return;
         allAlerts.push({
           type:'compph', severity:'warn',
           uid:p.uid, name,
           title:`Double shift on a public holiday — ${dk}`,
-          detail:`Public holiday: ${_ph4[dk]} · roster code: ${sh[dk]} · extra shift: ${cr.shift?(COMP_SHIFT_LBL[cr.shift]||cr.shift):'not recorded yet'} · decision needed`,
+          detail:`Public holiday: ${_inf.name} (${_inf.date}) · roster code: ${sh[dk]} · extra shift: ${cr.shift?(COMP_SHIFT_LBL[cr.shift]||cr.shift):'not recorded yet'} · decision needed`,
           action:`<button class="btn sm primary" onclick="compGo('${p.uid}','${year}')">Decide</button>`
         });
       });
@@ -9827,7 +9845,12 @@ function cpOpening(p,year){
 // VALIDATION LOCK (per person, per year) — set in Data Quality Check
 // ══════════════════════════════════════
 function dqLocked(uid,year){ return !!(((typeof DQ_VAL!=='undefined'?DQ_VAL:{})[parseInt(year)]||{})[uid]||{}).ok; }
-function dqLockedDate(uid,ds){ return dqLocked(uid,(ds||'').slice(0,4)); }
+function preEntryDate(uid,ds){
+  const p=PLANNERS.find(x=>x.uid===uid); if(!p||!ds) return false;
+  const st=spcStartDs(p); return !!st && ds<st;
+}
+function dqLockedDate(uid,ds){ return dqLocked(uid,(ds||'').slice(0,4)) || preEntryDate(uid,ds); }
+function lockWhy(uid,ds){ return preEntryDate(uid,ds) ? '🔒 Before this employee\'s official SPC start date ('+spcStartDs(PLANNERS.find(x=>x.uid===uid))+') — this day cannot be edited' : null; }
 function lockedFilter(items){
   const keep=[], sk={};
   items.forEach(it=>{ if(dqLockedDate(it.uid,it.date)){ const k=it.uid+'|'+it.date.slice(0,4); sk[k]=(sk[k]||0)+1; } else keep.push(it); });
