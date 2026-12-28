@@ -3161,7 +3161,7 @@ function wasActiveInYear(p, year){
   let h = spcStartDs(p);
   if(!h) return false;
   if(h && h.toDate) h = h.toDate(); else h = new Date((h+'').includes('T') ? h : h+'T00:00:00');
-  if(h > new Date(y,11,31)) return false; // hired after the year ended
+  if(h > new Date(y,11,31) && !(p.uid&&_hasDataInRange(p.uid,new Date(y,0,1),new Date(y,11,31)))) return false; // starts after the year ended (unless roster data exists in that year)
   const exitD = p.exitDate ? (p.exitDate.toDate ? p.exitDate.toDate() : new Date((p.exitDate+'').includes('T')?p.exitDate:p.exitDate+'T00:00:00')) : null;
   if(exitD && exitD < new Date(y,0,1)) return false; // exited before year started
   return true;
@@ -4183,10 +4183,12 @@ function renderRoster(){
     }
     if(stFil==='active' && pst!=='active'){
       // For exited employees: include only if their exit month >= viewed month range
-      if(!p.exitDate) return false;
-      const exitD=new Date(p.exitDate+'T00:00:00');
+      const _exs=exitDateStr(p);
+      if(!_exs) return false;
+      const exitD=new Date(_exs+'T00:00:00');
       const exitYear=exitD.getFullYear();
-      if(exitYear !== rosterYear) return exitYear > rosterYear ? false : false; // hide other years
+      if(exitYear > rosterYear) return true;   // left later: was active in the viewed year
+      if(exitYear < rosterYear) return false;  // left before the viewed year
       // If showing a specific month, only include if exit month >= sel
       if(!isNaN(sel) && exitD.getMonth() < sel) return false;
       return true;
@@ -4422,7 +4424,7 @@ function renderCoverage(){
       if(p.hireDate){ const hs=spcStartDs(p); if(hs) hireD=new Date(hs+'T00:00:00'); }
       dates.forEach((d,i)=>{
         const ds=dateKey(d), wd=d.getDay(), we=wd===0||wd===6, ph=!!HOLIDAYS[ds];
-        const out=(exitD&&d>exitD)||(hireD&&d<hireD);
+        const out=(exitD&&d>exitD)||(hireD&&d<hireD&&!hasShiftData(p.uid,ds));
         const base=(ph?'ph-cell':we?'we-cell':'')+(d.getDate()===1?' ms':'');
         if(out){ body+=`<td class="locked-cell"></td>`; return; }
         const e=_covEff(p,ds,today);
@@ -8513,10 +8515,10 @@ function renderCompRecord(){
     const sh=SHIFTS[p.uid]||{};
     Object.keys(sh).filter(d=>d.startsWith(year+'-')&&sh[d].split('/').slice(1).includes('C')).sort().forEach(d=>{
       const rec=(COMP_REC[p.uid]||{})[d]||{shift:'',note:'',dec:''};
-      const info=compPHInfo(sh[d],d,rec.shift);
+      const info=rec.shift==='OFF'?(ph[d]?{date:d,name:ph[d]}:null):compPHInfo(sh[d],d,rec.shift);
       const isPH=!!info;
-      if(flt==='ph' && !(isPH||rec.shift==='OFF')) return;
-      if(flt==='pending' && !(isPH && !rec.dec)) return;
+      if(flt==='ph' && !isPH) return;
+      if(flt==='pending' && !(isPH && !rec.dec && rec.shift!=='OFF')) return;
       rows.push({p,name,d,code:sh[d],isPH,phName:info?(info.name+(info.date!==d?' ('+info.date+')':'')):'',rec});
     });
   });
@@ -8535,7 +8537,7 @@ function renderCompRecord(){
            <option value="no"${rec.dec==='no'?' selected':''}>Not to be Counted</option></select>`
       : '<span style="color:var(--text3)">—</span>';
     const hrs=(r.isPH&&rec.dec==='yes'&&rec.shift)?compHours(rec.shift):0;
-    return `<tr${r.isPH&&!rec.dec?' style="background:#FEF3C7"':''}>
+    return `<tr${r.isPH&&!rec.dec&&rec.shift!=='OFF'?' style="background:#FEF3C7"':''}>
       <td style="font-weight:600">${r.name}</td><td>${u}</td><td>${d}</td><td>${r.code}</td>
       <td>${r.isPH?`<span style="color:#C8303A;font-weight:600">🚩 ${esc(r.phName)}</span>`:'<span style="color:var(--text3)">—</span>'}</td>
       <td><select onchange="crSet('${u}','${d}','shift',this.value)" style="font-size:11px">${shOpt}</select></td>
@@ -9805,18 +9807,37 @@ function spcStartDs(p){
   return base;
 }
 function _dP(v){ if(!v) return null; if(v.toDate) return v.toDate(); const d=new Date((v+'').includes('T')?v:v+'T00:00:00'); return isNaN(d.getTime())?null:d; }
+// A person has "shift data" on a day when something other than blank/Off was saved in the roster for that day.
+function hasShiftData(uid,ds){ const c=((SHIFTS[uid]||{})[ds])||''; return !!c && c.split('/')[0]!=='Off'; }
+function _hasDataInRange(uid,from,to){
+  const sh=SHIFTS[uid]; if(!sh) return false;
+  const a=from.getFullYear()+'-'+String(from.getMonth()+1).padStart(2,'0')+'-'+String(from.getDate()).padStart(2,'0');
+  const b=to.getFullYear()+'-'+String(to.getMonth()+1).padStart(2,'0')+'-'+String(to.getDate()).padStart(2,'0');
+  for(const k in sh){ if(k>=a&&k<=b&&hasShiftData(uid,k)) return true; }
+  return false;
+}
 function activeInRange(p,from,to){
   const h=_dP(spcStartDs(p)), x=_dP(p.exitDate);
-  if(h && h>to) return false;
+  // Official start date decides, but if roster data was really saved in the period, the person was working then → show.
+  if(h && h>to && !(p.uid&&_hasDataInRange(p.uid,from,to))) return false;
   if(x && x<from) return false;
   return true;
 }
 function activeInYear(p,y){ y=parseInt(y); return activeInRange(p,new Date(y,0,1),new Date(y,11,31)); }
 // "Active only" filter for a past/future year: current actives + people who left during that year
+// Exit date of a person: the exit date field, else the date of the resigned/terminated event in the Career History.
+function exitDateStr(p){
+  if(p.exitDate) return String(p.exitDate.toDate?calendarDate(p.exitDate):p.exitDate).slice(0,10);
+  const h=Array.isArray(p.history)?p.history:[];
+  const ex=h.filter(e=>e&&(e.type==='terminated'||e.type==='resigned')&&e.date).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  return ex.length?String(ex[0].date).slice(0,10):'';
+}
+// "Active only" for a given year = the person was still employed at some point of that year (left in that year or later, or never left).
 function statusOkForYear(p,y,stFilter){
   if(stFilter!=='active') return true;
   if(_derivedExitStatus(p)==='active') return true;
-  const x=_dP(p.exitDate); return !!x && x.getFullYear()===parseInt(y);
+  const xs=exitDateStr(p); if(!xs) return false;
+  return parseInt(xs.slice(0,4))>=parseInt(y);
 }
 
 // ══════════════════════════════════════
@@ -9847,6 +9868,7 @@ function cpOpening(p,year){
 function dqLocked(uid,year){ return !!(((typeof DQ_VAL!=='undefined'?DQ_VAL:{})[parseInt(year)]||{})[uid]||{}).ok; }
 function preEntryDate(uid,ds){
   const p=PLANNERS.find(x=>x.uid===uid); if(!p||!ds) return false;
+  if(hasShiftData(uid,ds)) return false;   // a day that already has saved roster data stays editable
   const st=spcStartDs(p); return !!st && ds<st;
 }
 function dqLockedDate(uid,ds){ return dqLocked(uid,(ds||'').slice(0,4)) || preEntryDate(uid,ds); }
