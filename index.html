@@ -1012,6 +1012,7 @@ tbody tr:hover td{background:var(--bg3)}
               <option value="terminated">Terminated</option>
             </select>
             <input type="text" id="lv-search" placeholder="Search…" oninput="renderLeaves()" style="width:160px">
+            <button class="btn sm" onclick="exportDaysXlsx('leave')" title="Excel list of the leave days (CAL and EL) of the filtered employee(s) in the selected year">⬇ Export leave days</button>
           </div>
         </div>
         <div style="font-size:11px;color:var(--text3);margin:0 0 10px 2px">
@@ -1153,6 +1154,7 @@ tbody tr:hover td{background:var(--bg3)}
               <option value="all">All Employees</option>
             </select>
             <input type="text" id="cp-search" placeholder="Search…" oninput="renderCPBalance()" style="width:140px">
+            <button class="btn sm" onclick="exportDaysXlsx('cp')" title="Excel list of the CP days of the filtered employee(s) in the selected year">⬇ Export CP days</button>
           </div>
         </div>
         <div style="display:flex;gap:4px;border-bottom:1px solid var(--border);padding:0 16px;flex-shrink:0">
@@ -5085,6 +5087,31 @@ async function removePH(ds){
 // ══════════════════════════════════════
 // LEAVES
 // ══════════════════════════════════════
+// Excel list "Name | UID | Day" of the days taken (Leave Tracker: CAL + EL, CP Balance: CP) for the filtered employee(s) and the selected year
+function exportDaysXlsx(kind){
+  const isLv=kind==='leave';
+  const y=parseInt(document.getElementById(isLv?'lv-year':'cp-year').value)||new Date().getFullYear();
+  const q=(document.getElementById(isLv?'lv-search':'cp-search').value||'').toLowerCase();
+  const stFilter=(document.getElementById(isLv?'lv-status':'cp-status')||{}).value||'all';
+  let list=PLANNERS.filter(p=>p.position!=='Head of COE'&&p.position!=='Head of SPC');
+  if(isLv){ list=PLANNERS.filter(p=>wasActiveInYear(p,y)); if(stFilter!=='all') list=list.filter(p=>_derivedExitStatus(p)===stFilter); }
+  else { if(stFilter==='active') list=list.filter(p=>statusOkForYear(p,y,'active')); list=list.filter(p=>activeInYear(p,y)); }
+  if(q) list=list.filter(p=>((p.firstName||'')+(p.lastName||'')+(p.uid||'')).toLowerCase().includes(q));
+  list.sort((a,b)=>((a.firstName||'')+(a.lastName||'')).localeCompare((b.firstName||'')+(b.lastName||'')));
+  const codes=isLv?['CAL','EL']:['CP'];
+  const rows=[['Name','UID','Day']];
+  list.forEach(p=>{
+    const sh=SHIFTS[p.uid]||{};
+    Object.keys(sh).filter(d=>d.startsWith(y+'-')&&codes.includes(String(sh[d]).split('/')[0])).sort().forEach(d=>{
+      rows.push([((p.firstName||'')+' '+(p.lastName||'')).trim(), p.uid, d.slice(8,10)+'-'+d.slice(5,7)+'-'+d.slice(0,4)]);
+    });
+  });
+  if(rows.length===1){ toast('No '+(isLv?'leave (CAL/EL)':'CP')+' days found for this filter in '+y,'warn'); return; }
+  const ws=XLSX.utils.aoa_to_sheet(rows); ws['!cols']=[{wch:28},{wch:12},{wch:14}];
+  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,isLv?'Leave days':'CP days');
+  const who=list.length===1?'_'+((list[0].firstName||'')+'_'+(list[0].lastName||'')).replace(/[^A-Za-z0-9_-]/g,''):'';
+  XLSX.writeFile(wb,(isLv?'Leave_days_':'CP_days_')+y+who+'.xlsx');
+}
 function renderLeaves(){
   const y = document.getElementById('lv-year').value||'2026';
   const q = (document.getElementById('lv-search').value||'').toLowerCase();
